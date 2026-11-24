@@ -54,7 +54,7 @@ Without `--out` nothing is written, and plain `make eval` behaves as before.
 With `--out`, each case in each repetition gets
 `<case>.rep<N>.<run id>.jsonl`, one JSON line per event: `run_start`,
 `tool_call`, `tool_validation_error`, `tool_result` (with latency), `retry`,
-`run_end`. The format is copied from Agent Anatomy (`evals/trajectory.py`).
+`run_end`. The format is Agent Anatomy's (`evals/trajectory.py`).
 `run_end.outcome` is one of:
 
 | Outcome | Signal |
