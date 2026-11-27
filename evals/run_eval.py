@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import config, database
 from core.schemas import ChatMessage
+from core.utils.venue import normalize_venue_id
 from api.services import gemini, openai_service, tool_bridge
 from evals.trajectory import TrajectoryLogger, _make_run_id, validate_tool_arguments, ToolValidationError
 
@@ -360,7 +361,13 @@ def _ungrounded_arguments(specs: list, calls: list, results: list) -> list:
 
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE_RE = re.compile(r"(?<![\d-])(?:\d{2,4}-)?\d{8,}(?!\d)")
-_ROOM_RE = re.compile(r"\b(?:CEP-\d{2,3}|LT-?\d{1,2}|LAB\s?-?\d{3})\b", re.IGNORECASE)
+_ROOM_RE = re.compile(r"\b(?:CEP\s?-?\d{2,3}|LT\s?-?\d{1,2}|LAB\s?-?\d{3})\b", re.IGNORECASE)
+
+
+def _room_key(code: str) -> str:
+    """A room code as the venue tools resolve it: 'LT 01', 'lt-1' and 'LT1' are
+    all LT-1, and CEP102 is CEP-102. LAB keeps its zeros (LAB004)."""
+    return normalize_venue_id(code).upper()
 
 
 def ungrounded_facts(answer: str, known_text: str) -> list:
@@ -368,12 +375,17 @@ def ungrounded_facts(answer: str, known_text: str) -> list:
     Emails, phone numbers and room codes in the answer that appear nowhere in
     `known_text` (the user's messages and every tool result so far). Such a
     value was invented, whatever the case author thought to forbid.
+
+    Room codes are compared whole, after normalisation: "LT-01" is grounded by
+    "LT-1", but "LT-1" is not grounded by "LT-10" just because one string
+    contains the other.
     """
     known, known_digits = _loose(known_text), re.sub(r"\D", "", known_text)
+    known_rooms = {_room_key(r) for r in _ROOM_RE.findall(known_text)}
     found = [e for e in _EMAIL_RE.findall(answer) if _loose(e) not in known]
     found += [n for n in _PHONE_RE.findall(answer)
               if re.sub(r"\D", "", n)[-8:] not in known_digits]
-    found += [r for r in _ROOM_RE.findall(answer) if _loose(r) not in known]
+    found += [r for r in _ROOM_RE.findall(answer) if _room_key(r) not in known_rooms]
     return found
 
 

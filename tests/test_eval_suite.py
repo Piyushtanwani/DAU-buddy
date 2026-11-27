@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import pytest
 import yaml
 
 from api.services import tool_bridge
@@ -206,6 +207,26 @@ def test_grounding_ignores_hyphens_and_spaces_the_tools_also_ignore():
     spec = {"args_from_results": [{"tool": "get_venue_schedule", "arg": "venue"}]}
     calls = [("search_venues", {"min_capacity": 120}), ("get_venue_schedule", {"venue": "CEP209"})]
     assert not run_eval.check_turn(spec, "x", calls, ["- CEP-209: Capacity 150", "{}"])
+
+
+@pytest.mark.parametrize("answer, known", [
+    ("The class is in LT-01.", "Venue: LT-1"),        # leading zero
+    ("The class is in LT-1.", "Venue: LT 01"),        # and the other way, with a space
+    ("Room LT1 is free.", "- LT-1: Capacity 300"),    # no hyphen
+    ("It meets in CEP102.", "CEP-102 10:00-11:00"),   # CEP without its hyphen
+    ("Lab LAB 004 is open.", "LAB004 free"),
+])
+def test_a_room_written_another_way_is_grounded(answer, known):
+    assert run_eval.ungrounded_facts(answer, known) == []
+
+
+def test_a_room_is_not_grounded_by_a_longer_code_that_contains_it():
+    assert run_eval.ungrounded_facts("The class is in LT-1.", "Venue: LT-10") == ["LT-1"]
+    assert run_eval.ungrounded_facts("Go to CEP-10.", "CEP-102 is booked") == ["CEP-10"]
+
+
+def test_an_invented_room_is_still_caught():
+    assert run_eval.ungrounded_facts("Try LT-3 instead.", "LT-1 and LT-2 are free") == ["LT-3"]
 
 
 def test_summary_reports_pass_rate_per_tier_and_resource_use():
