@@ -12,6 +12,9 @@ and checks which tools were called and what came back.
     python -m evals.run_eval --provider openai --model Qwen/Qwen3-8B --reps 3 --out runs/x
         # a local OpenAI-compatible model (LLM_BASE_URL), 3 repetitions, one
         # trajectory JSONL per case per repetition plus runs/x/summary.json
+    python -m evals.run_eval --frozen --provider openai --reps 3 --out runs/x
+        # a run scored against the frozen suite: refuses to start when the
+        # live tool schema differs from evals/freeze.json
 
 Needs GEMINI_API_KEY (read from .env or the environment) and a reachable
 database: this exercises the live system, so a failure here means a user would
@@ -54,6 +57,7 @@ from core import config, database
 from core.schemas import ChatMessage
 from core.utils.venue import normalize_venue_id
 from api.services import gemini, openai_service, tool_bridge
+from evals import freeze
 from evals.trajectory import TrajectoryLogger, _make_run_id, validate_tool_arguments, ToolValidationError
 
 CASES_FILE = Path(__file__).parent / "cases.yaml"
@@ -719,7 +723,18 @@ def main() -> int:
     parser.add_argument("--reps", type=int, default=1, help="full passes over the selected cases")
     parser.add_argument("--out", type=Path,
                         help="directory for per-case trajectory JSONL files and summary.json")
+    parser.add_argument("--frozen", action="store_true",
+                        help="score against the frozen suite: refuse to start unless the live "
+                             "tool schema matches evals/freeze.json")
     args = parser.parse_args()
+
+    frozen_record = None
+    if args.frozen:
+        problem = freeze.schema_mismatch()
+        if problem:
+            print(f"Refusing a frozen run: {problem}.")
+            return 2
+        frozen_record = freeze.read_freeze_record()
 
     if args.reps < 1:
         print("--reps must be at least 1.")
@@ -782,6 +797,7 @@ def main() -> int:
             break
 
     summary = summarize(all_results, provider=args.provider, model=model, reps=args.reps)
+    summary["frozen"] = frozen_record
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

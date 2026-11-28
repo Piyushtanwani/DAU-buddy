@@ -1,0 +1,688 @@
+[
+  {
+    "description": "Returns information about the creators and developers of the DAU Buddy platform. Use this tool whenever someone asks who made DAU Buddy, who the creators are, or asks about Piyush, Afif, or Ankush in the context of creating this project. CRITICAL: You MUST include the LinkedIn and GitHub social links for each person in your final response to the user.",
+    "name": "get_creators_info",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "List DA-IICT faculty members (name | email | type), alphabetical. Returns {total_matches, showing, more_available, results}. For more, advance offset by limit; if more_available is false, the list is complete.",
+    "name": "list_faculty",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search for faculty members matching a query string. Matches against names, specializations, education, and emails.",
+    "name": "search_faculty",
+    "parameters": {
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Retrieve the full detailed profile of a specific faculty member by name or email.",
+    "name": "get_faculty_details",
+    "parameters": {
+      "properties": {
+        "name_or_email": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name_or_email"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search for faculty members by specific area(s) of expertise / specialization. Supports comma, 'and', or 'or' separated terms.",
+    "name": "search_faculty_by_expertise",
+    "parameters": {
+      "properties": {
+        "expertise": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expertise"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "List DA-IICT staff members (name | email | designation), alphabetical. Returns {total_matches, showing, more_available, results}. For more, advance offset by limit; if more_available is false, the list is complete.",
+    "name": "list_staff",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search for staff members matching a query string. Matches against names, designations, qualifications, and emails. - If the user asks about \"WiFi\", \"Internet\", or \"Network\" problems, search for \"IT & SYSTEMS\" or \"Network\". - If the user asks about \"light\", \"AC\", \"fan\", \"electricity\", or \"power\" problems, search for \"Electrician\", \"Electrical\", or \"Maintenance\".",
+    "name": "search_staff",
+    "parameters": {
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Retrieve the full detailed profile of a specific staff member by name or email.",
+    "name": "get_staff_details",
+    "parameters": {
+      "properties": {
+        "name_or_email": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name_or_email"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search the DA-IICT Resource Centre (Koha OPAC) catalog. query: title, author, keyword, or ISBN. limit: 1-50 (default 10). Returns {total_matches, showing, more_available, results, opac_url_template}. If the user asks for more books, call again with offset advanced by limit; if more_available is false, tell the user the list is complete. Real-time availability: substitute a book's isbn (or title) into opac_url_template.",
+    "name": "search_library_books",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Full catalog record for one book by biblionumber (from a search result). Returns bibliographic metadata plus `opac_availability_link` for real-time availability (share that link with the user).",
+    "name": "get_book_details",
+    "parameters": {
+      "properties": {
+        "biblionumber": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "biblionumber"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Which class/room a faculty member is in at a given time. Omit day/time/date to use the current campus time. Args: faculty_name: Name or initials (e.g., 'Ankush', 'PD'). day: Optional day of week; defaults to today. time: Optional 'HH:MM' 24h; defaults to now. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that.",
+    "name": "get_faculty_location",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "faculty_name": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "faculty_name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Full timetable for one faculty member (lectures, labs, tutorials). One line per slot; enrolled batches aggregated in brackets. Args: faculty_name: Name or initials of the faculty. day: Optional day of the week to filter by; omit for the whole week. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that.",
+    "name": "get_faculty_schedule",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "faculty_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "faculty_name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Free (meeting-available) windows for a faculty member on a given day, computed as gaps between classes within the 08:00-18:00 campus day. Args: faculty_name: Name or initials of the faculty. day: Day of the week (e.g., 'Monday', or 'All' for whole week); defaults to today. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that.",
+    "name": "find_faculty_free_time",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "faculty_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "faculty_name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Meeting slots when ALL listed faculty are free on a given day (gaps in the union of their class schedules, 08:00-18:00). Args: faculty_names: List of names/initials (e.g., ['Sourish', 'Kalyan', 'AC']). day: Day of the week (e.g., 'Monday', or 'All' for whole week); defaults to today. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that.",
+    "name": "find_common_free_time",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "faculty_names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "faculty_names"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Find common free slots for multiple programs/batches on a given day. (gaps in the union of their class schedules, 08:00-18:00). Args: programs: A list of objects, each containing 'program_name' (e.g., 'MSc (IT)') and optional 'semester' (e.g., '3'). day: Day of the week (e.g., 'Monday', or 'All' for whole week); defaults to today. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date.",
+    "name": "find_programs_common_free_time",
+    "parameters": {
+      "$defs": {
+        "ProgramQuery": {
+          "properties": {
+            "program_name": {
+              "description": "Program/batch name (e.g., 'B Tech (ICT and CS)')",
+              "type": "string"
+            },
+            "semester": {
+              "description": "Optional semester number ('1', '3', '7', etc.)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "program_name"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "programs": {
+          "items": {
+            "$ref": "#/$defs/ProgramQuery"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "programs"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "When and where a course runs (lectures and labs/tutorials). Args: course_code: Course code (e.g., 'CS101') or subject name. day: Optional day of the week to filter by; omit for the whole week. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that.",
+    "name": "get_course_schedule",
+    "parameters": {
+      "properties": {
+        "course_code": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "course_code"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "All program/batch names in the timetable database. Use to get exact names for get_program_timetable.",
+    "name": "list_programs",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Timetable for a whole program/batch (lectures and labs). IMPORTANT: B.Tech and M.Tech higher semesters (e.g., Sem 7, Sem 8) often consist primarily or entirely of electives. If this tool returns empty for a higher semester, or if the user specifically asks for electives, you MUST also use the `get_electives` tool to provide them with the available elective courses. Args: program_name: Program/batch name (see list_programs). If the programme name is ambiguous: 1. Call list_programs. 2. Find the exact match. 3. If multiple remain plausible, ask the user. 4. Never silently choose one or guess. day: Optional day of the week to filter by; omit for the whole week. semester: Optional semester number ('1', '3', ...). date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August').",
+    "name": "get_program_timetable",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "program_name": {
+          "type": "string"
+        },
+        "semester": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "program_name"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "All venue names present in the timetable database.",
+    "name": "list_venues",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Full-day occupancy of a venue: every session (course, faculty, time) plus free gaps. Venue matching ignores hyphens/spaces ('CEP209' == 'CEP-209'). Args: venue: Venue name (e.g., 'CEP-209', 'LT-2'). day: Optional day of week; omit for the whole week. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that.",
+    "name": "get_venue_schedule",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "venue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "venue"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Venues with no scheduled session at a given day+time, including capacity and POC info. Omit `time` (when passing `day` or `date`) to get whole-day free windows for that day. Omit all date/time parameters to query the current campus time. Availability queries are supported only for Monday-Friday, 08:00-18:00. Args: day: Optional day of week; defaults to today. time: Optional 'HH:MM' 24h. Omit to query the whole day, unless checking right now. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August'): the academic calendar reassigns some dates to another weekday, and only `date` resolves that. venue_type: Optional filter: 'room' (for CEP/classroom), 'lab', or 'lt'.",
+    "name": "find_free_venues",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        },
+        "venue_type": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Checks if a particular classroom or lab is available at a specific time. Returns metadata (capacity, POC) if free, or the occupying class if busy. Availability queries are supported only for Monday-Friday, 08:00-18:00. For a whole-day view of a venue, use `get_venue_schedule`. Args: venue: The classroom or lab name (e.g., 'cep-207', 'LT-1'). day: Day of the week (e.g., 'Monday'); defaults to today. time: Time string (e.g., '14:00:00' or '2:00 PM'); defaults to now. date: Optional 'YYYY-MM-DD'. PREFER THIS over `day` whenever the user means a particular date ('tomorrow', '7 August').",
+    "name": "check_venue_availability",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        },
+        "venue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "venue"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search for venues matching a minimum capacity requirement. Args: min_capacity: The minimum capacity required. venue_type: Optional filter: 'room' (for CEP/classroom), 'lab', or 'lt'.",
+    "name": "search_venues",
+    "parameters": {
+      "properties": {
+        "min_capacity": {
+          "type": "integer"
+        },
+        "venue_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "min_capacity"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Retrieve detailed metadata (capacity, POC) for a single venue.",
+    "name": "get_venue_info",
+    "parameters": {
+      "properties": {
+        "venue_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "venue_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Find venues that are BOTH available in the timetable during the specified window AND meet the minimum capacity requirement. Omit `start_time` and `end_time` (when passing `day` or `date`) to get whole-day free windows for that day. Omit all date/time parameters to query the current campus time. Availability queries are supported only for Monday-Friday, 08:00-18:00. Args: min_capacity: Minimum capacity required. day: Optional day of week; defaults to today. start_time: Start time 'HH:MM'. Omit along with end_time to query the whole day. end_time: End time 'HH:MM'; defaults to start_time + 1 hour if start_time is given. date: Optional 'YYYY-MM-DD'. venue_type: Optional filter: 'room' (for CEP/classroom), 'lab', or 'lt'.",
+    "name": "find_available_venues",
+    "parameters": {
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string"
+        },
+        "end_time": {
+          "type": "string"
+        },
+        "min_capacity": {
+          "type": "integer"
+        },
+        "start_time": {
+          "type": "string"
+        },
+        "venue_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "min_capacity"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Retrieve a list of elective courses, optionally filtered by an exact program name (e.g. 'B Tech (ICT and CS)') and semester. Use this when users ask for electives generally or for a specific program. Args: program_name: Optional exact program name. semester: Optional semester number.",
+    "name": "get_electives",
+    "parameters": {
+      "properties": {
+        "program_name": {
+          "type": "string"
+        },
+        "semester": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Returns the next upcoming holiday for DA-IICT.",
+    "name": "get_next_holiday",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Returns a list of upcoming DA-IICT holidays. Args: limit: Number of holidays to return (default: 5).",
+    "name": "get_upcoming_holidays",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Returns a list of all holidays for the entire year, regardless of the current date.",
+    "name": "get_all_holidays",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Returns the dates for DA-IICT mid-semester (in-sem) exams.",
+    "name": "get_midsem_dates",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Returns the dates for DA-IICT end-semester exams.",
+    "name": "get_endsem_dates",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Returns the very next upcoming academic calendar event for DA-IICT.",
+    "name": "get_next_academic_event",
+    "parameters": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "description": "Searches the calendar for specific events or holidays using a text query. Optionally provide semester (e.g., 1, 2, 3) to automatically filter by Autumn (odd semesters) or Winter (even semesters).",
+    "name": "search_calendar",
+    "parameters": {
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "semester": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Finds academic events or holidays that fall on a specific date. Args: date_str: The date to check, in YYYY-MM-DD format (e.g. '2024-07-20').",
+    "name": "get_events_by_date",
+    "parameters": {
+      "properties": {
+        "date_str": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date_str"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "List doctoral scholars from the DA-IICT database, current scholars first. Returns {total_matches, showing, more_available, results}. For more results, advance offset by limit; if more_available is false, the list is complete. Args: limit: Maximum number of scholars to return (default 20). offset: Number of records to skip (for pagination). status: 'current' (still pursuing PhD), 'graduated', or 'all' (default).",
+    "name": "list_scholars",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search doctoral scholars by name, advisor, thesis topic, or research area. Returns {total_matches, showing, more_available, results}. If the user asks for more results, call again with offset advanced by limit; if more_available is false, tell the user the list is complete \u2014 do NOT re-present the same results as new. Results are current-first and every row has a `status` field ('current' / 'graduated') \u2014 state it when presenting. Users usually mean CURRENT scholars; pass status='current' unless they ask about alumni. Rows with match_via='advisor_specialization' matched through their advisor's research area (the scholar's own topic is not on record yet) \u2014 say so. Args: query: The search term. limit: Maximum results per page. status: 'current', 'graduated', or 'all' (default, current-first). offset: Number of results to skip (for pagination).",
+    "name": "search_scholars",
+    "parameters": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "query": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Get complete details of a specific doctoral scholar by their ID. Args: scholar_id: The ID of the scholar to retrieve.",
+    "name": "get_scholar_details",
+    "parameters": {
+      "properties": {
+        "scholar_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scholar_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "Search academic requirement documents based on a query. IMPORTANT FOR AI (QUERY FORMAT): This uses strict Database Full-Text Search, NOT semantic search. Do NOT pass full sentences or questions (e.g., \"what is the minimum CPI for BTech\"). You MUST extract 2-4 core keywords (e.g., \"minimum CPI graduation BTech\") otherwise it will fail to find matches. If searching for a semester curriculum, use roman numerals for the semester (e.g., 'Semester-II' instead of 'Semester 2'). DO NOT include the program name inside the `query` string (put it ONLY in the `program` argument). If passing a program name, you MUST use official spacing (e.g. 'MSc IT' instead of 'mscit'). IMPORTANT FOR AI (CITATION): When answering from these results you MUST cite the source as: Document title, page N (URL). Answers without a citation are considered wrong. Note: URLs open only on the DAU campus network.",
+    "name": "search_academic_requirements",
+    "parameters": {
+      "properties": {
+        "cohort_year": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "program": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "description": "List all available academic requirement documents, optionally filtered by program.",
+    "name": "list_academic_documents",
+    "parameters": {
+      "properties": {
+        "program": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "description": "Return the full text of specific pages from an academic document.",
+    "name": "get_academic_document_pages",
+    "parameters": {
+      "properties": {
+        "end_page": {
+          "type": "integer"
+        },
+        "filename_or_url": {
+          "type": "string"
+        },
+        "start_page": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filename_or_url",
+        "start_page"
+      ],
+      "type": "object"
+    }
+  }
+]

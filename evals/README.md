@@ -91,6 +91,33 @@ breaks), `mean_tool_calls` and `mean_total_tokens` per scored case (what a model
 costs to run; Gemini reports tokens for the final response only, so its token
 count is a floor).
 
+## Frozen runs
+
+```bash
+python -m evals.run_eval --frozen --provider openai --model Qwen/Qwen3-8B --reps 3 --out runs/x
+python -m evals.freeze        # compare the live tool schema with the record
+```
+
+Every model-size result is scored on the frozen suite `suite-v1`. A result
+compares with earlier ones only if the model saw the same tools.
+
+| File | Holds |
+|---|---|
+| `evals/tool_schema.json` | `tool_bridge.list_tools()` at the suite commit, as the model sees it |
+| `evals/freeze.json` | suite tag, suite commit and the sha256 of `tool_schema.json` |
+
+- **`--frozen` refuses to start** (exit 2, before any model call) when the live
+  schema's sha256 differs from `freeze.json`.
+- **Only what the model sees counts.** A changed description, parameter, type
+  or tool order is a mismatch. A changed parameter default is not: `list_tools()`
+  strips defaults.
+- **`summary.json` carries the freeze record** under `frozen`; it is `null` for a run without `--frozen`.
+- **Re-freezing starts a new suite.** `python -m evals.freeze --write --suite <tag>
+  --suite-commit <sha>` records the live schema; results from different suites
+  do not compare.
+- **The database snapshot** is recorded in the capability-floor README's freeze
+  record, outside this repository.
+
 ## Reading a run
 
 | Status | Meaning | Exit code |
