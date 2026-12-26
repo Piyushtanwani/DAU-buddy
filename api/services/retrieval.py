@@ -5,10 +5,12 @@ Handles retrieval-augmented generation (RAG) queries to fetch the most
 relevant records from the database instead of loading the entire context.
 """
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from typing import List, Dict, Any
 
 from core import config
 from core.database import db_connection
+from api.services.name_matching import NAME_TITLES
 
 logger = config.get_logger("api.services.retrieval")
 
@@ -29,20 +31,26 @@ class BaseRetriever(ABC):
 class PostgresFullTextRetriever(BaseRetriever):
     """Retrieves records using PostgreSQL native full-text search (TSVECTOR)."""
 
-    def retrieve_faculty(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def retrieve_faculty(self, query: str, limit: int = 5, cursor=None) -> List[Dict[str, Any]]:
         if not query.strip():
             return []
 
         # Convert natural language to tsquery replacing spaces with logical ORs
         # websearch_to_tsquery natively handles ' OR ' syntax.
         import re
-        tokens = [t for t in re.split(r'\W+', query) if t]
+        # Single letters and honorifics match nearly every record, so ranked OR
+        # search keeps only the distinctive words: "Prof V Sunitha" searches
+        # for "sunitha".
+        tokens = [t for t in re.split(r'\W+', query)
+                  if len(t) > 1 and t.lower() not in NAME_TITLES]
         if not tokens:
             return []
         or_query = " OR ".join(tokens)
 
         try:
-            with db_connection() as conn:
+            # A caller holding a pooled connection passes its cursor, so the search
+            # runs on that connection and never checks out a second one.
+            with (nullcontext(cursor.connection) if cursor is not None else db_connection()) as conn:
                 with conn.cursor() as cursor:
                     cursor.execute("""
                         SELECT name, faculty_type, email, phone, address, 
@@ -76,18 +84,22 @@ class PostgresFullTextRetriever(BaseRetriever):
             return []
 
 
-    def retrieve_staff(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def retrieve_staff(self, query: str, limit: int = 5, cursor=None) -> List[Dict[str, Any]]:
         if not query.strip():
             return []
 
         import re
-        tokens = [t for t in re.split(r'\W+', query) if t]
+        # Same filter as retrieve_faculty.
+        tokens = [t for t in re.split(r'\W+', query)
+                  if len(t) > 1 and t.lower() not in NAME_TITLES]
         if not tokens:
             return []
         or_query = " OR ".join(tokens)
 
         try:
-            with db_connection() as conn:
+            # A caller holding a pooled connection passes its cursor, so the search
+            # runs on that connection and never checks out a second one.
+            with (nullcontext(cursor.connection) if cursor is not None else db_connection()) as conn:
                 with conn.cursor() as cursor:
                     cursor.execute("""
                         SELECT name, designation, email, phone, address, 

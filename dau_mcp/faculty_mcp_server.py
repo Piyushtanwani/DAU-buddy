@@ -17,7 +17,8 @@ from mcp.server.fastmcp import FastMCP
 from core import config
 from core.database import db_connection
 from api.services.pagination import envelope
-from api.services.name_matching import find_similar_names, fuzzy_match_notice
+from api.services.retrieval import PostgresFullTextRetriever
+from api.services.name_matching import name_words, find_similar_names, fuzzy_match_notice
 from scrapers import faculty_scraper
 from api.context import user_role_var
 
@@ -63,35 +64,13 @@ def search_faculty(query: str) -> str:
     """
     Search for faculty members matching a query string.
     Matches against names, specializations, education, and emails.
+    Uses PostgreSQL full-text search (ranked, stemmed) with trigram fuzzy fallback.
     """
     logger.info(f"Tool 'search_faculty' invoked — query: '{query}'")
     if not query.strip():
         return "Please enter a valid search term."
-    pattern = f"%{query.strip()}%"
-    try:
-        with db_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute("""
-                    SELECT name, email, phone, address, education, specialization,
-                           profile_url, faculty_type
-                    FROM faculty
-                    WHERE name ILIKE %s OR specialization ILIKE %s
-                       OR education ILIKE %s OR email ILIKE %s
-                    ORDER BY name;
-                """, (pattern, pattern, pattern, pattern))
-                rows = cursor.fetchall()
-                if not rows:
-                    return f"No faculty matched: '{query}'."
-                # Compact one-liners; full profile available via get_faculty_details.
-                out = [f"{len(rows)} match(es) for '{query}' (name | type | email | phone | office):"]
-                for name, email, phone, addr, edu, spec, url, ftype in rows:
-                    office = addr.split(",")[0].strip() if addr else "-"
-                    out.append(f"- {name} | {ftype} | {email or '-'} | {phone or '-'} | {office}")
-                out.append("Use get_faculty_details for education/specialization/profile.")
-                return "\n".join(out)
-    except Exception as e:
-        logger.error(f"search_faculty error: {e}")
-        return f"Error searching faculty: {e}"
+    from api.services.faculty_service import search_faculty_db
+    return search_faculty_db(query)
 
 
 @mcp.tool()
@@ -114,6 +93,16 @@ def get_faculty_details(name_or_email: str) -> str:
                     LIMIT 1;
                 """, (pattern, pattern))
                 row = cursor.fetchone()
+
+                # Reordered or titled name ("V Sunitha" for "Sunitha v"): an exact
+                # match, so the reply carries no fuzzy notice.
+                if not row:
+                    wanted = set(name_words(name_or_email))
+                    hits = PostgresFullTextRetriever().retrieve_faculty(name_or_email, limit=3, cursor=cursor)
+                    exact = [h["name"] for h in hits if wanted and wanted <= set(name_words(h["name"]))]
+                    if len(exact) == 1:
+                        cursor.execute("SELECT name, email, phone, address, education, specialization, profile_url, image_url, faculty_type, scraped_at FROM faculty WHERE name = %s LIMIT 1;", (exact[0],))
+                        row = cursor.fetchone()
 
                 # Trigram similarity fallback, only after the exact lookup missed.
                 fuzzy_notice = ""

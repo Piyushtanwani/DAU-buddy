@@ -14,8 +14,11 @@ The two families of callers reach it by different routes:
 ``get_faculty_details_db`` / ``get_staff_details_db`` (and the matching MCP tools,
 which have no token-overlap step)
     1. exact          — ``name ILIKE '%query%' OR email ILIKE '%query%'``
-    2. token-overlap  — ``name ILIKE`` per query token, best token count wins
-    3. similarity     — this module, only when 1 and 2 returned nothing
+    2. reordered      — full-text search, kept only when every query word is a
+                        whole word of exactly one hit's name, in any order
+                        ("V Sunitha" → "Sunitha v"); an exact match, so no notice
+    3. token-overlap  — ``name ILIKE`` per query token, best token count wins
+    4. similarity     — this module, only when 1–3 returned nothing
 
 It resolves a *misspelled query to a real directory name*; the caller then
 renders that name through its own existing exact-lookup formatting, so no
@@ -46,6 +49,7 @@ the two groups at any threshold — "Chandar" scores 0.278 against its correct
 match while unrelated "Rajesh Khanna" scores 0.350. Hence word_similarity at
 0.55: above every unrelated score observed, at or below every required match.
 """
+import re
 from typing import List
 
 from core import config
@@ -95,6 +99,16 @@ def _similarity_sql(table: str) -> str:
                  name ASC
         LIMIT %s;
     """
+
+
+# Honorifics carry no identity: "Prof V Sunitha" names the same person as
+# "V Sunitha". Dropped from name queries before any word is compared.
+NAME_TITLES = frozenset({"prof", "dr", "mr", "mrs", "ms", "shri", "smt"})
+
+
+def name_words(text: str) -> List[str]:
+    """Lowercased words of a name, punctuation and honorifics removed."""
+    return [w for w in re.split(r"\W+", (text or "").lower()) if w and w not in NAME_TITLES]
 
 
 def find_similar_names(
