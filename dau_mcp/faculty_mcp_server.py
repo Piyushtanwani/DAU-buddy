@@ -63,35 +63,14 @@ def search_faculty(query: str) -> str:
     """
     Search for faculty members matching a query string.
     Matches against names, specializations, education, and emails.
+    Uses PostgreSQL full-text search (ranked, stemmed) with trigram fuzzy fallback.
     """
     logger.info(f"Tool 'search_faculty' invoked — query: '{query}'")
     if not query.strip():
         return "Please enter a valid search term."
-    pattern = f"%{query.strip()}%"
-    try:
-        with db_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute("""
-                    SELECT name, email, phone, address, education, specialization,
-                           profile_url, faculty_type
-                    FROM faculty
-                    WHERE name ILIKE %s OR specialization ILIKE %s
-                       OR education ILIKE %s OR email ILIKE %s
-                    ORDER BY name;
-                """, (pattern, pattern, pattern, pattern))
-                rows = cursor.fetchall()
-                if not rows:
-                    return f"No faculty matched: '{query}'."
-                # Compact one-liners; full profile available via get_faculty_details.
-                out = [f"{len(rows)} match(es) for '{query}' (name | type | email | phone | office):"]
-                for name, email, phone, addr, edu, spec, url, ftype in rows:
-                    office = addr.split(",")[0].strip() if addr else "-"
-                    out.append(f"- {name} | {ftype} | {email or '-'} | {phone or '-'} | {office}")
-                out.append("Use get_faculty_details for education/specialization/profile.")
-                return "\n".join(out)
-    except Exception as e:
-        logger.error(f"search_faculty error: {e}")
-        return f"Error searching faculty: {e}"
+    from api.services.faculty_service import search_faculty_db
+    result = search_faculty_db(query)
+    return result if result else "No faculty matched your query."
 
 
 @mcp.tool()

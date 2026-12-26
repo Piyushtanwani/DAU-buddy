@@ -36,7 +36,10 @@ class PostgresFullTextRetriever(BaseRetriever):
         # Convert natural language to tsquery replacing spaces with logical ORs
         # websearch_to_tsquery natively handles ' OR ' syntax.
         import re
-        tokens = [t for t in re.split(r'\W+', query) if t]
+        # Drop single-letter tokens — they match initials everywhere and drown
+        # out the signal. "V Sunitha" becomes just "sunitha" instead of
+        # matching every faculty member with a middle initial "V".
+        tokens = [t for t in re.split(r'\W+', query) if len(t) > 1]
         if not tokens:
             return []
         or_query = " OR ".join(tokens)
@@ -81,7 +84,8 @@ class PostgresFullTextRetriever(BaseRetriever):
             return []
 
         import re
-        tokens = [t for t in re.split(r'\W+', query) if t]
+        # Same filter as retrieve_faculty — drop single-letter noise.
+        tokens = [t for t in re.split(r'\W+', query) if len(t) > 1]
         if not tokens:
             return []
         or_query = " OR ".join(tokens)
