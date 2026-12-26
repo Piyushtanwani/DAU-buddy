@@ -17,7 +17,8 @@ from mcp.server.fastmcp import FastMCP
 from core import config
 from core.database import db_connection
 from api.services.pagination import envelope
-from api.services.name_matching import find_similar_names, fuzzy_match_notice
+from api.services.retrieval import PostgresFullTextRetriever
+from api.services.name_matching import name_words, find_similar_names, fuzzy_match_notice
 from scrapers import faculty_scraper
 from api.context import user_role_var
 
@@ -69,8 +70,7 @@ def search_faculty(query: str) -> str:
     if not query.strip():
         return "Please enter a valid search term."
     from api.services.faculty_service import search_faculty_db
-    result = search_faculty_db(query)
-    return result if result else "No faculty matched your query."
+    return search_faculty_db(query)
 
 
 @mcp.tool()
@@ -93,6 +93,16 @@ def get_faculty_details(name_or_email: str) -> str:
                     LIMIT 1;
                 """, (pattern, pattern))
                 row = cursor.fetchone()
+
+                # Reordered or titled name ("V Sunitha" for "Sunitha v"): an exact
+                # match, so the reply carries no fuzzy notice.
+                if not row:
+                    wanted = set(name_words(name_or_email))
+                    hits = PostgresFullTextRetriever().retrieve_faculty(name_or_email, limit=3, cursor=cursor)
+                    exact = [h["name"] for h in hits if wanted and wanted <= set(name_words(h["name"]))]
+                    if len(exact) == 1:
+                        cursor.execute("SELECT name, email, phone, address, education, specialization, profile_url, image_url, faculty_type, scraped_at FROM faculty WHERE name = %s LIMIT 1;", (exact[0],))
+                        row = cursor.fetchone()
 
                 # Trigram similarity fallback, only after the exact lookup missed.
                 fuzzy_notice = ""

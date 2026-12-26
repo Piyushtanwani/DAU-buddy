@@ -399,7 +399,7 @@ def _pooled_cursor(fetchone, fetchall):
 class TestNestedCursorIsReused:
 
     def test_faculty_service_details_passes_its_cursor(self):
-        cursor = _pooled_cursor([None, FACULTY_ROW], [[], [("Ankush chander",)]])
+        cursor = _pooled_cursor([None, FACULTY_ROW], [[], [], [("Ankush chander",)]])
         with patch("api.services.faculty_service.db_connection",
                    return_value=_mock_db(cursor)) as caller_db, \
              patch("api.services.name_matching.db_connection") as helper_db, \
@@ -415,7 +415,7 @@ class TestNestedCursorIsReused:
         assert "### Detailed Profile: Ankush chander" in result
 
     def test_staff_service_details_passes_its_cursor(self):
-        cursor = _pooled_cursor([None, STAFF_ROW], [[], [("Akash Desai",)]])
+        cursor = _pooled_cursor([None, STAFF_ROW], [[], [], [("Akash Desai",)]])
         with patch("api.services.staff_service.db_connection",
                    return_value=_mock_db(cursor)) as caller_db, \
              patch("api.services.name_matching.db_connection") as helper_db, \
@@ -434,7 +434,7 @@ class TestNestedCursorIsReused:
         from dau_mcp.faculty_mcp_server import get_faculty_details
         cursor = _pooled_cursor(
             [None, FACULTY_ROW + (datetime.datetime(2026, 1, 1),)],
-            [[("Ankush chander",)]],                 # no token step in the MCP tool
+            [[], [("Ankush chander",)]],             # reordered miss; no token step in the MCP tool
         )
         with patch("dau_mcp.faculty_mcp_server.db_connection",
                    return_value=_mock_db(cursor)) as caller_db, \
@@ -453,7 +453,7 @@ class TestNestedCursorIsReused:
         from dau_mcp.staff_mcp_server import get_staff_details
         cursor = _pooled_cursor(
             [None, STAFF_ROW + (datetime.datetime(2026, 1, 1),)],
-            [[("Akash Desai",)]],
+            [[], [("Akash Desai",)]],
         )
         with patch("dau_mcp.staff_mcp_server.db_connection",
                    return_value=_mock_db(cursor)) as caller_db, \
@@ -533,7 +533,7 @@ class TestTokenOverlapFallbackIsDisclosed:
     def test_faculty_token_substitution_is_disclosed(self):
         cursor = MagicMock()
         cursor.fetchone.side_effect = [None]                       # exact miss
-        cursor.fetchall.return_value = FACULTY_TOKEN_CANDIDATES    # token hit
+        cursor.fetchall.side_effect = [[], FACULTY_TOKEN_CANDIDATES]  # reordered miss, token hit
         with patch("api.services.faculty_service.db_connection", return_value=_mock_db(cursor)), \
              patch("api.services.faculty_service.find_similar_names") as mock_fuzzy:
             from api.services.faculty_service import get_faculty_details_db
@@ -554,7 +554,7 @@ class TestTokenOverlapFallbackIsDisclosed:
     def test_staff_token_substitution_is_disclosed(self):
         cursor = MagicMock()
         cursor.fetchone.side_effect = [None]
-        cursor.fetchall.return_value = STAFF_TOKEN_CANDIDATES
+        cursor.fetchall.side_effect = [[], STAFF_TOKEN_CANDIDATES]
         with patch("api.services.staff_service.db_connection", return_value=_mock_db(cursor)), \
              patch("api.services.staff_service.find_similar_names") as mock_fuzzy:
             from api.services.staff_service import get_staff_details_db
@@ -573,7 +573,7 @@ class TestTokenOverlapFallbackIsDisclosed:
         """Behaviour is unchanged — only the disclosure is new."""
         cursor = MagicMock()
         cursor.fetchone.side_effect = [None]
-        cursor.fetchall.return_value = FACULTY_TOKEN_CANDIDATES
+        cursor.fetchall.side_effect = [[], FACULTY_TOKEN_CANDIDATES]
         with patch("api.services.faculty_service.db_connection", return_value=_mock_db(cursor)), \
              patch("api.services.faculty_service.find_similar_names", return_value=[]):
             from api.services.faculty_service import get_faculty_details_db
@@ -587,7 +587,7 @@ class TestTokenOverlapFallbackIsDisclosed:
         being taken — a row equal to the query is announced as itself."""
         cursor = MagicMock()
         cursor.fetchone.side_effect = [None]
-        cursor.fetchall.return_value = [FACULTY_ROW]
+        cursor.fetchall.side_effect = [[], [FACULTY_ROW]]
         with patch("api.services.faculty_service.db_connection", return_value=_mock_db(cursor)), \
              patch("api.services.faculty_service.find_similar_names") as mock_fuzzy:
             from api.services.faculty_service import get_faculty_details_db
@@ -723,12 +723,16 @@ class TestSimilarityAgainstLivePostgres:
                     name VARCHAR(255), email VARCHAR(255), phone VARCHAR(100),
                     address TEXT, education TEXT, specialization TEXT,
                     profile_url TEXT, image_url TEXT,
-                    faculty_type VARCHAR(50) DEFAULT 'Regular'
+                    faculty_type VARCHAR(50) DEFAULT 'Regular',
+                    search_vector tsvector GENERATED ALWAYS AS
+                        (to_tsvector('english', coalesce(name, ''))) STORED
                 ) ON COMMIT PRESERVE ROWS;
                 CREATE TEMP TABLE staff (
                     name VARCHAR(255), email VARCHAR(255), phone VARCHAR(100),
                     address TEXT, qualification TEXT, designation VARCHAR(255),
-                    profile_url TEXT, image_url TEXT
+                    profile_url TEXT, image_url TEXT,
+                    search_vector tsvector GENERATED ALWAYS AS
+                        (to_tsvector('english', coalesce(name, ''))) STORED
                 ) ON COMMIT PRESERVE ROWS;
             """)
             cur.executemany("INSERT INTO faculty(name) VALUES (%s);",

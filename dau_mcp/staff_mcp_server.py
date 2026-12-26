@@ -18,7 +18,8 @@ from core.database import db_connection
 from scrapers import staff_scraper
 from api.context import user_role_var
 from api.services.pagination import envelope
-from api.services.name_matching import find_similar_names, fuzzy_match_notice
+from api.services.retrieval import PostgresFullTextRetriever
+from api.services.name_matching import name_words, find_similar_names, fuzzy_match_notice
 
 # ==============================================================================
 # Server Setup
@@ -62,6 +63,7 @@ def search_staff(query: str) -> str:
     """
     Search for staff members matching a query string.
     Matches against names, designations, qualifications, and emails.
+    Uses PostgreSQL full-text search (ranked, stemmed) with trigram fuzzy fallback.
     
     - If the user asks about "WiFi", "Internet", or "Network" problems, search for "IT & SYSTEMS" or "Network".
     - If the user asks about "light", "AC", "fan", "electricity", or "power" problems, search for "Electrician", "Electrical", or "Maintenance".
@@ -69,34 +71,8 @@ def search_staff(query: str) -> str:
     logger.info(f"Tool 'search_staff' invoked — query: '{query}'")
     if not query.strip():
         return "Please enter a valid search term."
-    pattern = f"%{query.strip()}%"
-    try:
-        with db_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute("""
-                    SELECT name, email, phone, address, qualification, designation, profile_url
-                    FROM staff
-                    WHERE name ILIKE %s OR designation ILIKE %s
-                       OR qualification ILIKE %s OR email ILIKE %s
-                    ORDER BY name;
-                """, (pattern, pattern, pattern, pattern))
-                rows = cursor.fetchall()
-                if not rows:
-                    return f"No staff matched: '{query}'."
-                out = [f"### Staff Search Results for '{query}'", f"Found {len(rows)} record(s):", ""]
-                for i, (name, email, phone, addr, qual, desig, url) in enumerate(rows, 1):
-                    out.append(f"#### {i}. {name}")
-                    if desig: out.append(f"- **Designation/Role:** {desig}")
-                    if email: out.append(f"- **Email:** {email}")
-                    if phone: out.append(f"- **Phone:** {phone}")
-                    if addr:  out.append(f"- **Office Address:** {addr}")
-                    if qual:  out.append(f"- **Qualification:** {qual}")
-                    if url:   out.append(f"- **Profile:** [{url}]({url})")
-                    out.append("")
-                return "\n".join(out)
-    except Exception as e:
-        logger.error(f"search_staff error: {e}")
-        return f"Error searching staff: {e}"
+    from api.services.staff_service import search_staff_db
+    return search_staff_db(query)
 
 
 @mcp.tool()
@@ -119,6 +95,16 @@ def get_staff_details(name_or_email: str) -> str:
                     LIMIT 1;
                 """, (pattern, pattern))
                 row = cursor.fetchone()
+
+                # Reordered or titled name ("V Sunitha" for "Sunitha v"): an exact
+                # match, so the reply carries no fuzzy notice.
+                if not row:
+                    wanted = set(name_words(name_or_email))
+                    hits = PostgresFullTextRetriever().retrieve_staff(name_or_email, limit=3, cursor=cursor)
+                    exact = [h["name"] for h in hits if wanted and wanted <= set(name_words(h["name"]))]
+                    if len(exact) == 1:
+                        cursor.execute("SELECT name, email, phone, address, qualification, designation, profile_url, image_url, scraped_at FROM staff WHERE name = %s LIMIT 1;", (exact[0],))
+                        row = cursor.fetchone()
 
                 # Trigram similarity fallback, only after the exact lookup missed.
                 fuzzy_notice = ""
