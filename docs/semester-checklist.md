@@ -1,20 +1,22 @@
 # Semester data refresh checklist
 
-**Run this at the start of every semester, top to bottom.** Most seed scripts
-empty their table before inserting, so each step ends with a check before the
-next one starts.
+**Run this at the start of every semester with `make semester-refresh`.** It
+walks the steps below in order, asks before each one, and stops at the first
+failed check. `make semester-refresh DRY=1` checks the inputs and writes
+nothing; `FROM=<n>` resumes at step n. Most seed scripts empty their table
+before inserting, so every step ends with a check.
 
 ## TL;DR
 
 - **Seven datasets**: calendar, curriculum + timetable, venues, people, documents, library — plus a restart.
-- **Two need code edits every year**: the holiday list and the calendar year in `scripts/seed_calendar.py`.
+- **Holidays are data**: `data/holidays.csv`, extracted from the holiday circular by `scripts/extract_holidays.py`.
 - **Replaced wholesale** (`TRUNCATE`): holidays, academic calendar, timetables, faculty, staff, scholars.
 - **Merged** (upsert): venues, library books, documents — rows that disappeared upstream stay until deleted by hand.
 - Each step: **get the source → run the script → check counts and one real answer**.
 
 | # | Dataset | Source | Command | Writes |
 |---|---|---|---|---|
-| 1 | Holidays | holiday list PDF → list in `seed_calendar.py` | `python scripts/seed_calendar.py` | `holiday_calendar` (replaced) |
+| 1 | Holidays | holiday circular PDF → `data/holidays.csv` | `python scripts/seed_calendar.py` | `holiday_calendar` (replaced) |
 | 1 | Academic calendar | academic calendar web page | same run | `academic_calendar` (replaced) |
 | 2 | Curriculum | `data/Core & Electives.xlsx` | `python scripts/parse_curriculum.py` | `data/curriculum.json` |
 | 2 | Timetable | `data/Lecture Data.xlsx`, `data/Lab Data.xlsx` | `python scripts/seed_timetable.py` | `timetables` (replaced) |
@@ -62,15 +64,20 @@ rows holiday_calendar academic_calendar timetables venues faculty staff doctoral
 
 ## 1. Holidays and academic calendar
 
-**The holiday list is a literal in the script, and the calendar year is a
-literal default.** Both bind to one calendar year; a semester that crosses
-into a new year has no holidays and misdated events until they are edited.
+**Holidays come from `data/holidays.csv`** (`holiday_date,holiday_name`).
+The seed validates every row before it empties `holiday_calendar`, so a bad
+file leaves the previous holidays in place.
 
-- [ ] Download the new holiday list PDF from the university website.
-- [ ] In `scripts/seed_calendar.py`, update:
-  - `HOLIDAY_PDF_URL` — the new PDF's URL.
-  - the `holidays = [...]` list in `seed_holidays()` — one `(date, name, weekday, raw_text)` tuple per holiday.
-  - the year passed to `extract_dates_from_range(...)` in the academic-calendar scrape, and the `year` defaults of `parse_date` / `extract_dates_from_range`. Calendar entries written without a year ("15 - 20 January") are stored in this year.
+- [ ] Find the new holiday circular on the university website (linked from the academic calendar page).
+- [ ] Extract it. Only rows whose weekday matches their date are written:
+
+```bash
+python scripts/extract_holidays.py <circular PDF URL or path>
+```
+
+- [ ] Exit code 2 means the PDF is a scan with no text: type the rows into `data/holidays.csv` by hand.
+- [ ] Correct OCR slips in holiday names in the CSV (`Eid-UI-Fitr` → `Eid-ul-Fitr`).
+- [ ] Academic-calendar entries written without a year ("15 - 20 January") are dated with the year passed to `extract_dates_from_range(...)` in `seed_academic_calendar()`; check it matches the semester.
 - [ ] Run and check:
 
 ```bash
@@ -215,7 +222,7 @@ make test
 ```
 
 - [ ] In web chat, ask one question per dataset: today's timetable, the next holiday, a new faculty member's office, a programme's credit requirement, a book title.
-- [ ] Commit the tracked inputs that changed — `scripts/seed_calendar.py`, `data/Core & Electives.xlsx`, `data/curriculum.json`, `data/Lecture Data.xlsx`, `data/Lab Data.xlsx`, `data/library_data.csv` — on a branch, and open a PR against `develop`.
+- [ ] Commit the tracked inputs that changed — `data/holidays.csv`, `data/Core & Electives.xlsx`, `data/curriculum.json`, `data/Lecture Data.xlsx`, `data/Lab Data.xlsx`, `data/library_data.csv` — on a branch, and open a PR against `develop`.
 
 ---
 

@@ -3,7 +3,7 @@
 # ==============================================================================
 # Usage:  make <target>
 
-.PHONY: run dev seed-faculty seed-staff seed test help
+.PHONY: run dev seed-faculty seed-staff seed semester-refresh test help
 
 # ── Application ────────────────────────────────────────────────────────────────
 run:
@@ -28,6 +28,11 @@ seed-staff:
 
 seed: seed-faculty seed-staff
 
+# Semester data refresh: docs/semester-checklist.md, step by step, with checks.
+# FROM=<n> resumes at a step; DRY=1 checks inputs and writes nothing.
+semester-refresh:
+	python scripts/semester_refresh.py $(if $(FROM),--from $(FROM)) $(if $(DRY),--dry-run)
+
 # ── Testing ────────────────────────────────────────────────────────────────────
 test:
 	python -m pytest tests/ -v
@@ -48,6 +53,7 @@ help:
 	@echo "  make seed-faculty   Scrape & seed faculty data"
 	@echo "  make seed-staff     Scrape & seed staff data"
 	@echo "  make seed           Seed both faculty and staff"
+	@echo "  make semester-refresh  Run the semester data refresh (FROM=<n>, DRY=1)"
 	@echo "  make test           Run the test suite"
 	@echo "  make eval           Run behavioural evals (needs GEMINI_API_KEY)"
 	@echo ""
