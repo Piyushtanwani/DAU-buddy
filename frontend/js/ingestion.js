@@ -66,7 +66,18 @@
         } catch (e) {
             message = { kind: "error", text: e.message };
         }
-        await reload();
+        await safeReload();
+    }
+
+    // A failed reload keeps the last state on screen, says so, and stops polling.
+    async function safeReload() {
+        try {
+            await reload();
+        } catch (e) {
+            clearTimeout(pollTimer);
+            message = { kind: "error", text: `Could not refresh this section: ${e.message}. Reload the page to retry.` };
+            render();
+        }
     }
 
     // ── State ────────────────────────────────────────────────────────────────
@@ -107,7 +118,7 @@
             message = { kind: "error", text: e.message };
         }
         if (jobs[id] && jobs[id].status !== "queued" && jobs[id].status !== "running") {
-            await reload();
+            await safeReload();
         } else {
             render();
             schedulePoll();
@@ -131,6 +142,12 @@
         const { upload_id } = await api("/uploads", { method: "POST", form });
         chosen[key] = { ...(chosen[key] || {}), [spec.name]: { id: upload_id, name: file.name } };
     });
+
+    // The Upload stays archived; the next Preview just stops reading it.
+    const unchoose = (key, spec) => {
+        delete (chosen[key] || {})[spec.name];
+        render();
+    };
 
     const preview = (key) => act(async () => {
         const upload_ids = Object.values(chosen[key] || {}).map((u) => u.id);
@@ -222,7 +239,9 @@
                 onchange: (e) => e.target.files[0] && upload(key, spec, e.target.files[0]) });
             return h("div", { class: "ing-upload" },
                 h("label", {}, spec.label, spec.optional ? " (optional)" : "", ": ", input),
-                picked && h("span", { class: "ing-muted" }, ` uploaded ${picked.name}; the next Preview reads it`));
+                picked && h("span", { class: "ing-muted" }, ` uploaded ${picked.name}; the next Preview reads it `),
+                picked && h("button", { class: "ing-link", disabled: busy, onclick: () => unchoose(key, spec) },
+                    "remove"));
         });
     }
 

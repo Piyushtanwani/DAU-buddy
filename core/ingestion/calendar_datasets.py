@@ -42,7 +42,7 @@ class Holidays(Dataset):
         source, rows = extract_holidays.load(inputs.get("circular"))
         warnings = []
         if not any(day >= date.today() for day, _ in rows):
-            warnings.append(f"No holiday falls on or after today: every row is in {rows[0][0].year}.")
+            warnings.append(f"No holiday falls on or after today: the latest is {max(day for day, _ in rows):%d %B %Y}.")
         return Staged(columns={"holiday_calendar": HOLIDAY_COLUMNS},
                       rows={"holiday_calendar": [list(r) for r in extract_holidays.as_records(rows)]},
                       warnings=warnings,

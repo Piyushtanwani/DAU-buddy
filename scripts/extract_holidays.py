@@ -64,7 +64,8 @@ def fetch(url: str) -> bytes:
     """GET with up to 3 retries, backing off 1 s, 2 s, 4 s, on a dropped connection or a 5xx."""
     session = requests.Session()
     retry = Retry(total=3, backoff_factor=1, status_forcelist=(500, 502, 503, 504), allowed_methods=("GET",))
-    session.mount("https://", HTTPAdapter(max_retries=retry))
+    for prefix in ("https://", "http://"):
+        session.mount(prefix, HTTPAdapter(max_retries=retry))
     response = session.get(url, headers={"User-Agent": BROWSER_UA}, timeout=60)
     response.raise_for_status()
     return response.content

@@ -56,7 +56,15 @@ class TestHolidays:
         with patch.object(calendar_datasets, "date") as fake_date:
             fake_date.today.return_value = date(2028, 1, 1)
             staged = Holidays().parse({})
-        assert staged.warnings == ["No holiday falls on or after today: every row is in 2027."]
+        assert staged.warnings == ["No holiday falls on or after today: the latest is 29 October 2027."]
+
+    def test_the_warning_names_the_latest_date_of_a_list_spanning_years(self, site, tmp_path):
+        path = tmp_path / "typed.csv"
+        path.write_text("holiday_date,holiday_name\n2026-12-25,Christmas\n2027-01-26,Republic Day\n", encoding="utf-8")
+        with patch.object(calendar_datasets, "date") as fake_date:
+            fake_date.today.return_value = date(2028, 1, 1)
+            staged = Holidays().parse({"circular": str(path)})
+        assert staged.warnings == ["No holiday falls on or after today: the latest is 26 January 2027."]
 
     def test_summary_lists_every_holiday(self, site):
         summary = Holidays().summarise(Holidays().parse({}), FakeCursor(16))
