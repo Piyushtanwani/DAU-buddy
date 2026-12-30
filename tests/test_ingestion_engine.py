@@ -365,3 +365,136 @@ class TestApiGate:
             assert job["status"] == "succeeded"
             assert "Staged 1 rows" in client.get(f"/api/admin/ingestion/jobs/{job_id}/log", headers=h).json()["text"]
             assert client.post("/api/admin/ingestion/refreshes", headers=h, json={"name": " "}).status_code == 409
+
+
+# ── Refresh and job state stay consistent ─────────────────────────────────────
+def _db(sql, params=()):
+    from core.database import db_connection
+    with db_connection() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        return cur.fetchall() if cur.description else None
+
+
+class TestStateConsistency:
+
+    def test_the_database_admits_one_open_refresh(self, engine):
+        import psycopg2
+        jobs.open_refresh("Test refresh", ACTOR)
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            _db("INSERT INTO ingestion_refreshes (name, opened_by) VALUES ('Test refresh 2', %s);", (ACTOR,))
+
+    def test_work_waits_for_the_backup_and_a_failed_backup_is_retried(self, engine, monkeypatch):
+        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)
+        opened = jobs.open_refresh("Test refresh", ACTOR)
+        _upload([(10, "ten")])
+        with pytest.raises(jobs.Refused, match="still taking its backup"):
+            jobs.queue_preview("test_items", ACTOR, opened["refresh_id"])
+        jobs.mark_interrupted()
+        for attempt in (lambda: jobs.queue_preview("test_items", ACTOR, opened["refresh_id"]),
+                        lambda: jobs.skip_step(opened["refresh_id"], "test_items", "n/a", ACTOR),
+                        lambda: jobs.close_refresh(opened["refresh_id"], ACTOR)):
+            with pytest.raises(jobs.Refused, match="no backup: retry the backup"):
+                attempt()
+        monkeypatch.setattr(jobs, "LAUNCHER", worker.run_job)
+        retry = jobs.get_job(jobs.retry_backup(opened["refresh_id"], ACTOR))
+        assert retry["status"] == "succeeded"
+        with pytest.raises(jobs.Refused, match="already has its backup"):
+            jobs.retry_backup(opened["refresh_id"], ACTOR)
+        assert jobs.get_job(jobs.queue_preview("test_items", ACTOR, opened["refresh_id"]))["status"] == "succeeded"
+
+    def test_skip_and_close_wait_for_a_running_job(self, engine, monkeypatch):
+        refresh_id = jobs.open_refresh("Test refresh", ACTOR)["refresh_id"]
+        _upload([(10, "ten")])
+        preview_id = jobs.queue_preview("test_items", ACTOR, refresh_id)
+        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)   # the Apply stays queued
+        apply_id = jobs.queue_apply(preview_id, ACTOR)
+        with pytest.raises(jobs.Refused, match=f"job {apply_id} is still running"):
+            jobs.skip_step(refresh_id, "test_items", "changed my mind", ACTOR)
+        jobs.skip_step(refresh_id, "test_dependent", "n/a", ACTOR)
+        with pytest.raises(jobs.Refused, match=f"job {apply_id} is still running"):
+            jobs.close_refresh(refresh_id, ACTOR)
+        jobs.mark_interrupted()
+
+    def test_a_skipped_step_takes_no_preview_or_apply(self, engine):
+        refresh_id = jobs.open_refresh("Test refresh", ACTOR)["refresh_id"]
+        _upload([(10, "ten")])
+        preview_id = jobs.queue_preview("test_items", ACTOR, refresh_id)
+        jobs.reject_preview(preview_id, ACTOR)
+        jobs.skip_step(refresh_id, "test_items", "not this semester", ACTOR)
+        with pytest.raises(jobs.Refused, match="was skipped"):
+            jobs.queue_preview("test_items", ACTOR, refresh_id)
+
+    def test_an_apply_that_failed_its_check_still_counts_as_written(self, engine, monkeypatch):
+        _upload([(10, "ten")])
+        stale = jobs.queue_preview("test_items", ACTOR)
+        fresh = jobs.queue_preview("test_items", ACTOR)
+        monkeypatch.setattr(FakeItems, "min_rows", 5)
+        failed = jobs.get_job(jobs.queue_apply(fresh, ACTOR))
+        assert failed["status"] == "failed" and failed["wrote_at"] is not None
+        with pytest.raises(jobs.Refused, match=f"apply job\\(s\\) \\[{failed['id']}\\]"):
+            jobs.queue_apply(stale, ACTOR)
+        with pytest.raises(jobs.Refused, match="already applied"):
+            jobs.queue_apply(fresh, ACTOR)
+
+    def test_an_apply_that_wrote_nothing_has_nothing_to_restore(self, engine):
+        _upload([(10, "ten")])
+        preview_id = jobs.queue_preview("test_items", ACTOR)
+        path = storage.job_dir(preview_id) / "staged.jsonl.gz"
+        path.write_bytes(path.read_bytes() + b"\x00")
+        apply_id = jobs.queue_apply(preview_id, ACTOR)
+        with pytest.raises(jobs.Refused, match="wrote nothing"):
+            jobs.restore_preview(apply_id)
+
+    def test_restore_sets_the_steps_it_undoes_back_to_pending(self, engine):
+        class FakeMirror(FakeItems):
+            key = "test_mirror"
+            title = "Test mirror"
+            step = 3
+            uploads = ()
+
+            def parse(self, inputs):
+                return Staged(columns={ITEMS: ["id", "name"]}, rows={ITEMS: [[30, "mirror"]]})
+        datasets.register(FakeMirror)
+        refresh_id = jobs.open_refresh("Test refresh", ACTOR)["refresh_id"]
+        _upload([(10, "ten")])
+        first = jobs.queue_apply(jobs.queue_preview("test_items", ACTOR, refresh_id), ACTOR)
+        jobs.queue_apply(jobs.queue_preview("test_mirror", ACTOR, refresh_id), ACTOR)
+        restore = jobs.get_job(jobs.queue_restore(first, ACTOR))
+        assert restore["status"] == "succeeded", restore["error"]
+        assert _items() == [(1, "old one"), (2, "old two")]
+        steps = {s["dataset"]: s["state"] for s in jobs.get_refresh(refresh_id)["steps"]}
+        assert steps["test_items"] == steps["test_mirror"] == "pending"
+
+    def test_launch_records_the_worker_pid(self, engine, monkeypatch):
+        class FakeProcess:
+            pid = 424242
+        monkeypatch.setattr(jobs.subprocess, "Popen", lambda *a, **k: FakeProcess())
+        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)
+        _upload([(10, "ten")])
+        job_id = jobs.queue_preview("test_items", ACTOR)
+        jobs.spawn_worker(job_id)
+        assert (storage.job_dir(job_id) / "worker.pid").read_text() == "424242"
+        jobs.mark_interrupted()
+
+    def test_recovered_jobs_keep_their_verdict(self, engine, monkeypatch):
+        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)
+        _upload([(10, "ten")])
+        job_id = jobs.queue_preview("test_items", ACTOR)
+        jobs.mark_interrupted()
+        with pytest.raises(RuntimeError, match="not queued"):
+            worker.run_job(job_id)
+        worker._finish(worker._job_row(job_id), "succeeded")
+        assert jobs.get_job(job_id)["status"] == "failed"
+
+    def test_interrupted_jobs_fail_their_step_and_say_when_rows_went_live(self, engine, monkeypatch):
+        refresh_id = jobs.open_refresh("Test refresh", ACTOR)["refresh_id"]
+        _upload([(10, "ten")])
+        preview_id = jobs.queue_preview("test_items", ACTOR, refresh_id)
+        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)
+        apply_id = jobs.queue_apply(preview_id, ACTOR)
+        _db("UPDATE ingestion_jobs SET status = 'running', wrote_at = now() WHERE id = %s;", (apply_id,))
+        jobs.mark_interrupted()
+        job = jobs.get_job(apply_id)
+        assert job["status"] == "failed" and "restore it" in job["error"]
+        step = next(s for s in jobs.get_refresh(refresh_id)["steps"] if s["dataset"] == "test_items")
+        assert (step["state"], step["last_job_id"]) == ("failed", apply_id)

@@ -50,12 +50,15 @@ CREATE TABLE IF NOT EXISTS ingestion_jobs (
     requested_by   VARCHAR(255) NOT NULL,
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     started_at     TIMESTAMPTZ,
-    finished_at    TIMESTAMPTZ
+    finished_at    TIMESTAMPTZ,
+    wrote_at       TIMESTAMPTZ     -- set in the Apply's write transaction: its rows are live
 );
 -- At most one job is queued or running: a second insert fails with unique_violation.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ingestion_jobs_one_active
     ON ingestion_jobs ((true)) WHERE status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_dataset ON ingestion_jobs (dataset, kind, finished_at DESC);
+-- One open Refresh at a time.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingestion_refreshes_one_open ON ingestion_refreshes ((true)) WHERE status = 'open';
 
 -- Wizard state: one row per Dataset in a Refresh.
 CREATE TABLE IF NOT EXISTS ingestion_steps (

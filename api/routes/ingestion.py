@@ -111,6 +111,11 @@ def skip(refresh_id: int, key: str, body: SkipIn, actor: str = Depends(require_m
     return {"skipped": key}
 
 
+@router.post("/refreshes/{refresh_id}/backup")
+def retry_backup(refresh_id: int, actor: str = Depends(require_maintainer)):
+    return {"job_id": _call(jobs.retry_backup, refresh_id, actor)}
+
+
 @router.post("/refreshes/{refresh_id}/close")
 def close(refresh_id: int, actor: str = Depends(require_maintainer)):
     return {"counts": _call(jobs.close_refresh, refresh_id, actor)}

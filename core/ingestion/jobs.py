@@ -38,11 +38,13 @@ def spawn_worker(job_id: int) -> None:
     The worker logs to job.log itself; worker.out keeps anything printed
     before its logging starts, such as an import error."""
     log = open(storage.job_dir(job_id) / "worker.out", "ab")
-    subprocess.Popen(
+    process = subprocess.Popen(
         [sys.executable, "-m", "core.ingestion.worker", str(job_id)],
         cwd=_REPO_ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
+    # Written at launch, so startup recovery never mistakes a starting worker for a dead one.
+    (storage.job_dir(job_id) / "worker.pid").write_text(str(process.pid))
 
 
 LAUNCHER: Callable[[int], None] = spawn_worker
@@ -117,12 +119,43 @@ def table_counts(cur, tables) -> Dict[str, int]:
 
 
 def _require_open(cur, refresh_id: int) -> None:
-    cur.execute("SELECT status FROM ingestion_refreshes WHERE id = %s;", (refresh_id,))
+    """The Refresh is open and its backup and baseline are recorded."""
+    cur.execute("SELECT status, backup_path IS NOT NULL AND baseline IS NOT NULL FROM ingestion_refreshes "
+                "WHERE id = %s;", (refresh_id,))
     row = cur.fetchone()
     if not row:
         raise NotFound(f"refresh {refresh_id}")
     if row[0] != "open":
         raise Refused(f"refresh {refresh_id} is closed")
+    if not row[1]:
+        cur.execute("SELECT status FROM ingestion_jobs WHERE refresh_id = %s AND kind = 'backup' "
+                    "ORDER BY id DESC LIMIT 1;", (refresh_id,))
+        backup = cur.fetchone()
+        if backup and backup[0] in ("queued", "running"):
+            raise Refused(f"refresh {refresh_id} is still taking its backup")
+        raise Refused(f"refresh {refresh_id} has no backup: retry the backup first")
+
+
+def _lock_step(cur, refresh_id: int, dataset_key: str) -> str:
+    """Lock a step row for this transaction, so a skip and a queued job on the
+    same step never interleave; return its state."""
+    cur.execute("SELECT state FROM ingestion_steps WHERE refresh_id = %s AND dataset = %s FOR UPDATE;",
+                (refresh_id, dataset_key))
+    row = cur.fetchone()
+    if not row:
+        raise NotFound(f"step {dataset_key} of refresh {refresh_id}")
+    return row[0]
+
+
+def _active_job(cur, refresh_id: int, dataset_key: Optional[str] = None) -> Optional[int]:
+    sql = "SELECT id FROM ingestion_jobs WHERE refresh_id = %s AND status IN ('queued', 'running')"
+    params = [refresh_id]
+    if dataset_key is not None:
+        sql += " AND dataset = %s"
+        params.append(dataset_key)
+    cur.execute(sql + " LIMIT 1;", params)
+    row = cur.fetchone()
+    return row[0] if row else None
 
 
 # ── Refreshes ─────────────────────────────────────────────────────────────────
@@ -133,17 +166,16 @@ def open_refresh(name: str, actor: str) -> Dict[str, int]:
     if not name:
         raise Refused("a refresh needs a name, e.g. 'Winter 2026-27'")
     with db_connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT id FROM ingestion_refreshes WHERE status = 'open';")
-        open_row = cur.fetchone()
-        if open_row:
-            raise Refused(f"refresh {open_row[0]} is still open: close it first")
         try:
             cur.execute("SAVEPOINT open_refresh;")
             cur.execute("INSERT INTO ingestion_refreshes (name, opened_by) VALUES (%s, %s) RETURNING id;", (name, actor))
             refresh_id = cur.fetchone()[0]
             cur.execute("RELEASE SAVEPOINT open_refresh;")
-        except psycopg2.errors.UniqueViolation:
+        except psycopg2.errors.UniqueViolation as e:
             cur.execute("ROLLBACK TO SAVEPOINT open_refresh;")
+            if e.diag.constraint_name == "idx_ingestion_refreshes_one_open":
+                cur.execute("SELECT id FROM ingestion_refreshes WHERE status = 'open';")
+                raise Refused(f"refresh {cur.fetchone()[0]} is still open: close it first")
             raise Refused(f"a refresh named {name!r} already exists")
         for dataset in datasets.REGISTRY.values():
             cur.execute(
@@ -154,6 +186,24 @@ def open_refresh(name: str, actor: str) -> Dict[str, int]:
         record_event(cur, actor, "refresh_opened", refresh_id, job_id, name=name)
     LAUNCHER(job_id)
     return {"refresh_id": refresh_id, "job_id": job_id}
+
+
+def retry_backup(refresh_id: int, actor: str) -> int:
+    """Queue the backup again for an open Refresh whose backup failed."""
+    with db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT status, backup_path IS NOT NULL AND baseline IS NOT NULL FROM ingestion_refreshes "
+                    "WHERE id = %s FOR UPDATE;", (refresh_id,))
+        row = cur.fetchone()
+        if not row:
+            raise NotFound(f"refresh {refresh_id}")
+        if row[0] != "open":
+            raise Refused(f"refresh {refresh_id} is closed")
+        if row[1]:
+            raise Refused(f"refresh {refresh_id} already has its backup")
+        job_id = _insert_job(cur, kind="backup", actor=actor, refresh_id=refresh_id)
+        record_event(cur, actor, "backup_retried", refresh_id, job_id)
+    LAUNCHER(job_id)
+    return job_id
 
 
 def list_refreshes() -> List[Dict[str, Any]]:
@@ -181,12 +231,15 @@ def skip_step(refresh_id: int, dataset_key: str, reason: str, actor: str) -> Non
         raise Refused("skipping a step needs a reason")
     with db_connection() as conn, conn.cursor() as cur:
         _require_open(cur, refresh_id)
+        if _lock_step(cur, refresh_id, dataset_key) in ("applied", "skipped"):
+            raise Refused(f"{dataset_key} is not a pending step of refresh {refresh_id}")
+        active = _active_job(cur, refresh_id, dataset_key)
+        if active:
+            raise Refused(f"job {active} is still running for {dataset_key}: wait for it to finish")
         cur.execute(
             "UPDATE ingestion_steps SET state = 'skipped', skip_reason = %s, updated_by = %s, updated_at = now() "
-            "WHERE refresh_id = %s AND dataset = %s AND state <> 'applied' RETURNING step;",
+            "WHERE refresh_id = %s AND dataset = %s;",
             (reason, actor, refresh_id, dataset_key))
-        if not cur.fetchone():
-            raise Refused(f"{dataset_key} is not a pending step of refresh {refresh_id}")
         record_event(cur, actor, "step_skipped", refresh_id, dataset=dataset_key, reason=reason)
 
 
@@ -194,6 +247,10 @@ def close_refresh(refresh_id: int, actor: str) -> Dict[str, Any]:
     """Close a Refresh once every step is applied or skipped; return before/after counts."""
     with db_connection() as conn, conn.cursor() as cur:
         _require_open(cur, refresh_id)
+        cur.execute("SELECT id FROM ingestion_refreshes WHERE id = %s FOR UPDATE;", (refresh_id,))
+        active = _active_job(cur, refresh_id)
+        if active:
+            raise Refused(f"job {active} is still running: wait for it to finish")
         cur.execute("SELECT dataset, state FROM ingestion_steps WHERE refresh_id = %s "
                     "AND state NOT IN ('applied', 'skipped') ORDER BY step;", (refresh_id,))
         pending = cur.fetchall()
@@ -272,6 +329,8 @@ def queue_preview(dataset_key: str, actor: str, refresh_id: Optional[int] = None
     with db_connection() as conn, conn.cursor() as cur:
         if refresh_id is not None:
             _require_open(cur, refresh_id)
+            if _lock_step(cur, refresh_id, dataset_key) == "skipped":
+                raise Refused(f"{dataset_key} was skipped in refresh {refresh_id}")
             for required in dataset.requires:
                 cur.execute("SELECT state FROM ingestion_steps WHERE refresh_id = %s AND dataset = %s;",
                             (refresh_id, required))
@@ -287,10 +346,11 @@ def queue_preview(dataset_key: str, actor: str, refresh_id: Optional[int] = None
 
 
 def _later_applies(cur, tables, since) -> List[int]:
-    """Succeeded Applies on any of `tables` that finished after `since`."""
+    """Applies whose rows went live in any of `tables` after `since`, whatever
+    their checks said: a failed check leaves the written rows in place."""
     keys = [d.key for d in datasets.REGISTRY.values() if set(d.tables) & set(tables)]
-    cur.execute("SELECT id FROM ingestion_jobs WHERE kind = 'apply' AND status = 'succeeded' "
-                "AND dataset = ANY(%s) AND finished_at > %s ORDER BY id;", (keys, since))
+    cur.execute("SELECT id FROM ingestion_jobs WHERE kind = 'apply' AND wrote_at IS NOT NULL "
+                "AND dataset = ANY(%s) AND wrote_at > %s ORDER BY id;", (keys, since))
     return [r[0] for r in cur.fetchall()]
 
 
@@ -305,12 +365,14 @@ def queue_apply(preview_job_id: int, actor: str) -> int:
         if status != "succeeded" or not staged_sha:
             raise Refused(f"preview {preview_job_id} is {status}: only a succeeded preview can be applied")
         cur.execute("SELECT id FROM ingestion_jobs WHERE preview_job_id = %s AND kind = 'apply' "
-                    "AND status IN ('queued', 'running', 'succeeded');", (preview_job_id,))
+                    "AND (status IN ('queued', 'running', 'succeeded') OR wrote_at IS NOT NULL);", (preview_job_id,))
         done = cur.fetchone()
         if done:
             raise Refused(f"preview {preview_job_id} was already applied by job {done[0]}")
         if refresh_id is not None:
             _require_open(cur, refresh_id)
+            if _lock_step(cur, refresh_id, dataset_key) == "skipped":
+                raise Refused(f"{dataset_key} was skipped in refresh {refresh_id}")
         dataset = _dataset(dataset_key)
         later = _later_applies(cur, dataset.tables, finished_at)
         if later:
@@ -339,12 +401,14 @@ def reject_preview(preview_job_id: int, actor: str) -> None:
 
 def restore_preview(apply_job_id: int) -> Dict[str, Any]:
     """What a Restore of this Apply would undo: its tables, and later Applies whose rows it removes."""
-    job = _one("SELECT kind, status, dataset, finished_at FROM ingestion_jobs WHERE id = %s;", (apply_job_id,))
+    job = _one("SELECT kind, status, dataset, finished_at, wrote_at FROM ingestion_jobs WHERE id = %s;", (apply_job_id,))
     if job["kind"] != "apply" or job["finished_at"] is None:
         raise Refused(f"job {apply_job_id} is not a finished apply")
+    if job["wrote_at"] is None:
+        raise Refused(f"apply {apply_job_id} wrote nothing: there is nothing to restore")
     dataset = _dataset(job["dataset"])
     with db_connection() as conn, conn.cursor() as cur:
-        later = _later_applies(cur, dataset.tables, job["finished_at"])
+        later = _later_applies(cur, dataset.tables, job["wrote_at"])
     return {"tables": list(dataset.tables), "later_applies": later}
 
 
@@ -364,7 +428,7 @@ def queue_restore(apply_job_id: int, actor: str) -> int:
 
 def get_job(job_id: int) -> Dict[str, Any]:
     return _one("SELECT id, refresh_id, dataset, kind, status, preview_job_id, upload_ids, params, summary, checks, "
-                "error, requested_by, created_at, started_at, finished_at FROM ingestion_jobs WHERE id = %s;", (job_id,))
+                "error, requested_by, created_at, started_at, finished_at, wrote_at FROM ingestion_jobs WHERE id = %s;", (job_id,))
 
 
 def list_jobs(dataset_key: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
@@ -390,10 +454,17 @@ def mark_interrupted() -> int:
     """Fail jobs left queued or running whose worker process is gone. Called at API
     startup; a worker that outlived an API restart keeps its job."""
     with db_connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT id, refresh_id FROM ingestion_jobs WHERE status IN ('queued', 'running');")
-        dead = [(job_id, refresh_id) for job_id, refresh_id in cur.fetchall() if not _worker_alive(job_id)]
-        for job_id, refresh_id in dead:
-            cur.execute("UPDATE ingestion_jobs SET status = 'failed', error = 'interrupted', finished_at = now() "
-                        "WHERE id = %s;", (job_id,))
-            record_event(cur, "system", "job_interrupted", refresh_id, job_id)
+        cur.execute("SELECT id, refresh_id, dataset, kind, wrote_at IS NOT NULL FROM ingestion_jobs "
+                    "WHERE status IN ('queued', 'running');")
+        dead = [row for row in cur.fetchall() if not _worker_alive(row[0])]
+        for job_id, refresh_id, dataset_key, kind, wrote in dead:
+            error = ("interrupted after its rows went live: restore it, or preview again" if wrote
+                     else "interrupted")
+            cur.execute("UPDATE ingestion_jobs SET status = 'failed', error = %s, finished_at = now() "
+                        "WHERE id = %s;", (error, job_id))
+            if refresh_id is not None and kind in ("preview", "apply"):
+                cur.execute("UPDATE ingestion_steps SET state = 'failed', last_job_id = %s, updated_by = 'system', "
+                            "updated_at = now() WHERE refresh_id = %s AND dataset = %s;",
+                            (job_id, refresh_id, dataset_key))
+            record_event(cur, "system", "job_interrupted", refresh_id, job_id, dataset=dataset_key, wrote=wrote)
     return len(dead)

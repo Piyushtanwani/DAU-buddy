@@ -17,7 +17,7 @@ import psycopg2.extras
 from core import config
 from core.database import db_connection
 from core.ingestion import backup, datasets, storage
-from core.ingestion.jobs import record_event, table_counts
+from core.ingestion.jobs import _later_applies, record_event, table_counts
 
 logger = config.get_logger("core.ingestion.worker")
 
@@ -33,6 +33,11 @@ def _job(cur, job_id: int) -> Dict[str, Any]:
     return dict(zip(keys, row))
 
 
+def _job_row(job_id: int) -> Dict[str, Any]:
+    with db_connection() as conn, conn.cursor() as cur:
+        return _job(cur, job_id)
+
+
 def _set_step(cur, job: Dict[str, Any], state: str) -> None:
     if job["refresh_id"] is None or job["dataset"] is None:
         return
@@ -44,11 +49,16 @@ def _set_step(cur, job: Dict[str, Any], state: str) -> None:
 def _finish(job: Dict[str, Any], status: str, *, summary=None, checks=None, error=None,
             staged_sha256=None, step_state: Optional[str] = None) -> None:
     with db_connection() as conn, conn.cursor() as cur:
+        # Only a running job finishes: one that startup recovery already failed keeps that verdict.
         cur.execute(
             "UPDATE ingestion_jobs SET status = %s, summary = COALESCE(%s, summary), checks = %s, error = %s, "
-            "staged_sha256 = COALESCE(%s, staged_sha256), finished_at = now() WHERE id = %s;",
+            "staged_sha256 = COALESCE(%s, staged_sha256), finished_at = now() WHERE id = %s AND status = 'running' "
+            "RETURNING id;",
             (status, psycopg2.extras.Json(summary) if summary is not None else None,
              psycopg2.extras.Json(checks) if checks is not None else None, error, staged_sha256, job["id"]))
+        if not cur.fetchone():
+            logger.error(f"job {job['id']} was no longer running; its {status} result is not recorded")
+            return
         if step_state:
             _set_step(cur, job, step_state)
         record_event(cur, job["requested_by"], f"{job['kind']}_{status}", job["refresh_id"], job["id"],
@@ -112,6 +122,8 @@ def _run_apply(job):
         before = table_counts(cur, dataset.tables)
         logger.info(f"Writing {dataset.key} ({dataset.mode})")
         dataset.write(staged, cur)
+        # Same transaction as the write: wrote_at is set exactly when the rows are live.
+        cur.execute("UPDATE ingestion_jobs SET wrote_at = now() WHERE id = %s;", (job["id"],))
     with db_connection() as conn, conn.cursor() as cur:
         after = table_counts(cur, dataset.tables)
         baseline = {**before, **(refresh_baseline or {})}
@@ -137,11 +149,24 @@ def _run_restore(job):
     dataset = datasets.get(job["dataset"])
     apply_job_id = job["params"]["apply_job_id"]
     path = storage.job_dir(apply_job_id) / "backup.dump"
+    with db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT wrote_at FROM ingestion_jobs WHERE id = %s;", (apply_job_id,))
+        undone = _later_applies(cur, dataset.tables, cur.fetchone()[0])
+        cur.execute("SELECT refresh_id, dataset FROM ingestion_jobs WHERE id = ANY(%s);", (undone,))
+        undone_steps = [r for r in cur.fetchall() if r[0] is not None]
     logger.info(f"Restoring {', '.join(dataset.tables)} from {path}")
     backup.restore(str(path), dataset.tables)
     with db_connection() as conn, conn.cursor() as cur:
         after = table_counts(cur, dataset.tables)
-    _finish(job, "succeeded", summary={"restored_from_apply": apply_job_id, "after": after}, step_state="pending")
+        # Applies after the restored one lost their rows too: their steps need applying again.
+        for refresh_id, key in undone_steps:
+            cur.execute("UPDATE ingestion_steps SET state = 'pending', updated_by = %s, updated_at = now() "
+                        "WHERE refresh_id = %s AND dataset = %s AND state = 'applied';",
+                        (job["requested_by"], refresh_id, key))
+    if undone:
+        logger.info(f"Steps of undone apply job(s) {undone} set back to pending")
+    _finish(job, "succeeded", summary={"restored_from_apply": apply_job_id, "after": after, "undone_applies": undone},
+            step_state="pending")
     _email(f"{dataset.title} restored", [f"Restored by {job['requested_by']} from apply job {apply_job_id}.",
                                          *[f"{t}: {n} rows" for t, n in after.items()]])
 
@@ -155,7 +180,10 @@ def run_job(job_id: int) -> str:
         job = _job(cur, job_id)
         if job["status"] != "queued":
             raise RuntimeError(f"job {job_id} is {job['status']}, not queued")
-        cur.execute("UPDATE ingestion_jobs SET status = 'running', started_at = now() WHERE id = %s;", (job_id,))
+        cur.execute("UPDATE ingestion_jobs SET status = 'running', started_at = now() WHERE id = %s AND status = 'queued' "
+                    "RETURNING id;", (job_id,))
+        if not cur.fetchone():
+            raise RuntimeError(f"job {job_id} stopped being queued before it started")
     (storage.job_dir(job_id) / "worker.pid").write_text(str(os.getpid()))
 
     handler = logging.FileHandler(storage.job_log(job_id), encoding="utf-8")

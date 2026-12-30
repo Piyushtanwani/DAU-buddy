@@ -87,10 +87,17 @@ their own.
 
 1. **Preview** runs `parse`, writes the staged rows to `staged.jsonl.gz` in the job folder, records its sha256, and stores `summarise()` as the job's summary.
 2. The Maintainer reads the summary and presses **Apply** or **Reject**.
-3. **Apply** reads that file, refuses it if its sha256 differs from the Preview's, writes it in one transaction, then runs `checks`.
+3. **Apply** reads that file, refuses it if its sha256 differs from the Preview's, writes it in one transaction, then runs `checks`. The same transaction sets the job's `wrote_at`, so `wrote_at` marks exactly the Applies whose rows went live, whatever their checks said.
 
-An Apply is refused when another Apply has written any of its tables since the
-Preview ran: its summary describes tables that have since changed.
+An Apply is refused when another Apply's rows went live in any of its tables
+since the Preview ran: its summary describes tables that have since changed.
+
+**A Refresh is ready only once its backup and baseline are recorded.** Until
+then Preview, Apply, Skip and Close are refused. A failed backup is queued
+again with `POST /refreshes/{id}/backup`. A step is skipped only while no job
+of its Dataset is queued or running, and a Refresh closes only with no job
+running; the step row is locked for each decision, so a skip and a queued
+Apply never interleave.
 
 ### What each Preview shows
 
@@ -120,19 +127,21 @@ A failed check marks the Apply failed, emails Maintainers, and offers
 wrote in one transaction, from the backup the Apply took first, so foreign keys
 between those tables hold.
 
-**Restore puts back the whole table as it was backed up.** For an `upsert`
-Dataset this also removes rows a later Apply added to that table; the Restore
-confirmation names those later Applies.
+**Restore puts back the whole table as it was backed up.** This also removes
+rows a later Apply wrote to that table; the Restore confirmation names those
+later Applies, and the Restore sets their steps back to `pending` so the
+Refresh cannot close on rows that are gone.
 
 ---
 
 ## Execution
 
 - **Worker process**: the API inserts a job row and starts `python -m core.ingestion.worker <job_id>`. Chat stays responsive on the single uvicorn worker.
-- **One job at a time**: a unique partial index on `ingestion_jobs` admits one row with status `queued` or `running`; a second request gets HTTP 409.
+- **One job at a time**: a unique partial index on `ingestion_jobs` admits one row with status `queued` or `running`; a second request gets HTTP 409. A second unique partial index admits one open Refresh.
 - **Live log**: the worker appends to `job.log`; the page polls `GET /jobs/{id}/log?offset=n` every 2 s.
-- **Interrupted jobs**: on API startup, a job still `queued` or `running` whose worker process is gone (`worker.pid`) is marked `failed` with the error `interrupted`.
-- **Caches**: when the API sees an Apply succeed, it calls `clear_context_caches()`, so the serving process drops directory data it holds in memory.
+- **Interrupted jobs**: the API writes `worker.pid` as it launches the worker. On API startup, a job still `queued` or `running` whose worker process is gone is marked `failed`, and so is its step. An interrupted Apply whose `wrote_at` is set says so in its error, and offers Restore.
+- **Status changes**: a worker starts a job only if it is still `queued`, and records a result only if it is still `running`, so startup recovery's verdict stands.
+- **Fresh answers**: tools read the database on every call; an Apply is visible to the next question without a restart.
 
 ---
 
@@ -188,7 +197,8 @@ Maintainer list.
 | POST | `/refreshes` | `{name}` → opens a Refresh and queues its backup job |
 | POST | `/refreshes/{id}/datasets/{key}/preview` | `{upload_ids?}` → Preview job |
 | POST | `/refreshes/{id}/datasets/{key}/skip` | `{reason}` |
-| POST | `/refreshes/{id}/close` | final checks, summary email; refused while a step is pending |
+| POST | `/refreshes/{id}/backup` | queue the backup again, when it failed |
+| POST | `/refreshes/{id}/close` | final checks, summary email; refused while a step is pending or a job is running |
 | POST | `/datasets/{key}/preview` | Preview outside any Refresh (dataset cards) |
 | POST | `/jobs/{id}/apply` · `/jobs/{id}/reject` | act on a Preview |
 | GET | `/jobs/{id}/restore` | what Restore would undo: the tables, and later Applies whose rows it removes |
