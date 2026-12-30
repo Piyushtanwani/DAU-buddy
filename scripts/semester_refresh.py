@@ -12,6 +12,7 @@ Usage:
     python scripts/semester_refresh.py --only 1        # one step
     python scripts/semester_refresh.py --dry-run       # inputs and current state only; writes nothing
     python scripts/semester_refresh.py --yes           # no prompts
+    python scripts/semester_refresh.py --holidays F.csv  # holidays typed from a scanned circular
 
 Steps:
     0 backup + baseline   1 calendar          2 curriculum + timetable   3 venues
@@ -20,7 +21,8 @@ Steps:
 State for one refresh lives in ~/dau-buddy-refresh/<date>/: the pg_dump backup
 (custom format, restorable per table) and baseline.json, the row counts taken
 before step 1. A later run on the same day reuses both, so a resumed run is
-compared with the database as it was before the refresh began.
+compared with the database as it was before the refresh began. A dry run
+reads and validates every input, writes no file and changes no table.
 """
 import argparse
 import csv
@@ -57,8 +59,20 @@ LIBRARY_HEADER = [
     "Place_Publisher", "Year", "Pages", "Class_No", "description", "poster_url", "book_url",
 ]
 
+# Tables each step writes; a failed step prints the commands that restore them
+# together from the backup. personal_schedule_modifications holds a foreign key
+# to timetables, so the two are emptied and refilled in the same transaction.
+STEP_TABLES = {
+    1: ["holiday_calendar", "academic_calendar"],
+    2: ["timetables", "personal_schedule_modifications", "venues"],
+    3: ["venues"],
+    4: ["faculty", "staff", "doctoral_scholars"],
+    5: ["documents", "document_chunks"],
+    6: ["library_books"],
+}
+
 TRACKED_INPUTS = [
-    "data/holidays.csv", "data/Core & Electives.xlsx", "data/curriculum.json",
+    "data/Core & Electives.xlsx", "data/curriculum.json",
     "data/Lecture Data.xlsx", "data/Lab Data.xlsx", "data/library_data.csv",
 ]
 
@@ -122,7 +136,8 @@ def no_drop(table, baseline, max_drop=0.0):
     check(now >= floor, f"{table}: {before} -> {now} (must stay >= {floor})")
 
 
-def run_script(script, label, *args):
+def run_script(ctx, number, script, label, *args):
+    ctx.wrote_step = number
     if args:
         print(INFO(f"{label} ..."))
         result = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args], cwd=ROOT)
@@ -133,7 +148,6 @@ def run_script(script, label, *args):
 
 # ── Steps ─────────────────────────────────────────────────────────────────────
 def step_backup(ctx):
-    os.makedirs(ctx.state_dir, exist_ok=True)
     if os.path.exists(ctx.backup) and os.path.exists(ctx.baseline_path):
         print(OK(f"reusing today's backup {ctx.backup}"))
         print(OK(f"reusing today's baseline {ctx.baseline_path}"))
@@ -141,6 +155,7 @@ def step_backup(ctx):
     if ctx.dry_run:
         print(SKIP("backup and baseline are taken on a real run"))
         return
+    os.makedirs(ctx.state_dir, mode=0o700, exist_ok=True)
     check(shutil.which("pg_dump") is not None, "pg_dump is on PATH")
     env = dict(os.environ, PGPASSWORD=os.getenv("DB_PASSWORD", ""))
     print(INFO(f"pg_dump -> {ctx.backup} ..."))
@@ -156,21 +171,38 @@ def step_backup(ctx):
 
 
 def step_calendar(ctx):
-    holidays_csv = os.path.join(DATA, "holidays.csv")
-    if ctx.holiday_pdf and not ctx.dry_run:
-        run_script("extract_holidays.py", "Extract holidays from the circular", ctx.holiday_pdf)
-    require_file(holidays_csv)
-    with open(holidays_csv, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    years = sorted({r["holiday_date"][:4] for r in rows})
-    print(INFO(f"data/holidays.csv: {len(rows)} holidays, year(s) {', '.join(years)}"))
-    for r in rows:
-        print(_c("2", f"      {r['holiday_date']}  {r['holiday_name']}"))
-    if not ctx.dry_run and not ctx.confirm("Seed these holidays (fix names in data/holidays.csv first if needed)?"):
-        raise StepFailed("holidays not confirmed")
+    import extract_holidays
+    import seed_calendar
+    try:
+        page_html = extract_holidays.fetch(extract_holidays.ACADEMIC_CAL_URL).decode("utf-8", "replace")
+        source = ctx.holidays or extract_holidays.find_circular_url(page_html)
+        _, rows = extract_holidays.load(source)
+    except extract_holidays.InvalidRows as e:
+        for error in e.errors:
+            print(FAIL(error))
+        raise StepFailed("holiday rows failed validation")
+    except extract_holidays.NoRows as e:
+        print(FAIL(f"{e}: a scanned circular has no text layer"))
+        print(INFO("Type its rows into a CSV (holiday_date,holiday_name), then pass --holidays FILE.csv"))
+        raise StepFailed("no holiday rows")
+    except Exception as e:
+        check(False, f"holiday circular read ({type(e).__name__}: {e})")
+    years = sorted({str(day.year) for day, _ in rows})
+    print(OK(f"{len(rows)} holidays, year(s) {', '.join(years)}, from {source}"))
+    for day, name in rows:
+        print(_c("2", f"      {day:%Y-%m-%d} {day:%a}  {name}"))
+    try:
+        academic = seed_calendar.parse_academic_calendar(page_html)
+    except ValueError as e:
+        check(False, str(e))
+    semesters = sorted({r[4] for r in academic})
+    print(OK(f"{len(academic)} academic calendar rows: {', '.join(semesters)}"))
     if not ctx.dry_run:
-        run_script("seed_calendar.py", "Holidays and academic calendar")
-        check(count("holiday_calendar") == len(rows), f"holiday_calendar has the {len(rows)} CSV rows")
+        if not ctx.confirm("Replace holiday_calendar and academic_calendar with these?"):
+            raise StepFailed("calendar not confirmed")
+        run_script(ctx, 1, "seed_calendar.py", "Holidays and academic calendar",
+                   *(["--holidays", ctx.holidays] if ctx.holidays else []))
+        check(count("holiday_calendar") == len(rows), f"holiday_calendar has the {len(rows)} holidays read")
     today = datetime.date.today()
     check(query("SELECT count(*) FROM holiday_calendar WHERE holiday_date >= %s", (today,))[0][0] > 0,
           "an upcoming holiday exists")
@@ -193,8 +225,8 @@ def step_timetable(ctx):
     if not ctx.dry_run:
         if not ctx.confirm("Rebuild curriculum.json and replace the timetable?"):
             raise StepFailed("timetable not confirmed")
-        run_script("parse_curriculum.py", "Curriculum")
-        run_script("seed_timetable.py", "Timetable")
+        run_script(ctx, 2, "parse_curriculum.py", "Curriculum")
+        run_script(ctx, 2, "seed_timetable.py", "Timetable")
         no_drop("venues", ctx.baseline)
     check(count("timetables") > 0, "timetables is not empty")
     ask_tool("list_programs")
@@ -207,7 +239,7 @@ def step_venues(ctx):
     if not ctx.dry_run:
         if not ctx.confirm("Upsert venues from room_capacity.csv?"):
             raise StepFailed("venues not confirmed")
-        run_script("seed_venues.py", "Venues")
+        run_script(ctx, 3, "seed_venues.py", "Venues")
         no_drop("venues", ctx.baseline)
 
 
@@ -221,12 +253,8 @@ def step_people(ctx):
     for script, label, table in (("seed_faculty.py", "Faculty", "faculty"),
                                  ("seed_staff.py", "Staff", "staff"),
                                  ("seed_scholars.py", "Doctoral scholars", "doctoral_scholars")):
-        run_script(script, label)
-        try:
-            no_drop(table, ctx.baseline, PEOPLE_MAX_DROP)
-        except StepFailed:
-            ctx.failed_table = table
-            raise
+        run_script(ctx, 4, script, label)
+        no_drop(table, ctx.baseline, PEOPLE_MAX_DROP)
 
 
 def step_documents(ctx):
@@ -234,7 +262,7 @@ def step_documents(ctx):
     if not ctx.dry_run:
         if not ctx.confirm("Sync academic documents from the intranet?"):
             raise StepFailed("documents not confirmed")
-        run_script("seed_documents.py", "Academic documents")
+        run_script(ctx, 5, "seed_documents.py", "Academic documents")
         no_drop("documents", ctx.baseline)
     check(count("document_chunks") > 0, "document_chunks is not empty")
     ask_tool("list_academic_documents", chars=600)
@@ -250,7 +278,7 @@ def step_library(ctx):
     if not ctx.dry_run:
         if not ctx.confirm("Upsert library_books from library_data.csv?"):
             raise StepFailed("library not confirmed")
-        run_script("seed_library.py", "Library")
+        run_script(ctx, 6, "seed_library.py", "Library")
         no_drop("library_books", ctx.baseline)
 
 
@@ -283,11 +311,11 @@ class Context:
     def __init__(self, args):
         self.dry_run = args.dry_run
         self.assume_yes = args.yes
-        self.holiday_pdf = args.holiday_pdf
+        self.holidays = args.holidays
         self.state_dir = os.path.expanduser(os.path.join("~", "dau-buddy-refresh", datetime.date.today().isoformat()))
         self.backup = os.path.join(self.state_dir, "backup.dump")
         self.baseline_path = os.path.join(self.state_dir, "baseline.json")
-        self.failed_table = None
+        self.wrote_step = None
         self._baseline = None
 
     @property
@@ -314,10 +342,15 @@ class Context:
 
 def print_recovery(ctx, number):
     print(_c("31;1", f"\nStopped at step {number}."))
-    if ctx.failed_table and os.path.exists(ctx.backup):
-        print("Restore the replaced table from the backup:")
-        print(f'  psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -c "TRUNCATE {ctx.failed_table}"')
-        print(f'  pg_restore -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" --data-only -t {ctx.failed_table} {ctx.backup}')
+    tables = STEP_TABLES.get(ctx.wrote_step, [])
+    if tables and os.path.exists(ctx.backup):
+        sql = os.path.join(ctx.state_dir, f"restore-step{ctx.wrote_step}.sql")
+        print(f"Step {ctx.wrote_step} wrote {', '.join(tables)}. Restore them together from the backup:")
+        print(f"  pg_restore --data-only {' '.join('-t ' + t for t in tables)} -f {sql} {ctx.backup}")
+        print(f'  psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -X -v ON_ERROR_STOP=1 --single-transaction '
+              f'-c "TRUNCATE {", ".join(tables)}" -f {sql}')
+        if ctx.wrote_step == 2:
+            print("  git checkout -- data/curriculum.json")
     print(f"Fix the cause, then resume:\n  python scripts/semester_refresh.py --from {number}")
 
 
@@ -327,7 +360,8 @@ def main():
     parser.add_argument("--only", type=int, help="run just this step")
     parser.add_argument("--dry-run", action="store_true", help="check inputs and current state; write nothing")
     parser.add_argument("--yes", action="store_true", help="answer yes to every prompt")
-    parser.add_argument("--holiday-pdf", help="URL or path of the holiday circular; extracted to data/holidays.csv in step 1")
+    parser.add_argument("--holidays", help="step 1's holiday source: a CSV, or a circular PDF URL or path; "
+                                           "default: the circular linked from the academic-calendar page")
     args = parser.parse_args()
 
     load_dotenv_if_available()
@@ -344,6 +378,7 @@ def main():
         if choice == "q":
             print(f"Quit. Resume with: python scripts/semester_refresh.py --from {number}")
             sys.exit(0)
+        ctx.wrote_step = None
         try:
             fn(ctx)
         except StepFailed:

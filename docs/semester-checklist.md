@@ -9,14 +9,14 @@ before inserting, so every step ends with a check.
 ## TL;DR
 
 - **Seven datasets**: calendar, curriculum + timetable, venues, people, documents, library — plus a restart.
-- **Holidays are data**: `data/holidays.csv`, extracted from the holiday circular by `scripts/extract_holidays.py`.
+- **Calendar comes from the website**: the newest holiday circular linked in the academic-calendar page footer, and that page's semester tables.
 - **Replaced wholesale** (`TRUNCATE`): holidays, academic calendar, timetables, faculty, staff, scholars.
 - **Merged** (upsert): venues, library books, documents — rows that disappeared upstream stay until deleted by hand.
 - Each step: **get the source → run the script → check counts and one real answer**.
 
 | # | Dataset | Source | Command | Writes |
 |---|---|---|---|---|
-| 1 | Holidays | holiday circular PDF → `data/holidays.csv` | `python scripts/seed_calendar.py` | `holiday_calendar` (replaced) |
+| 1 | Holidays | holiday circular PDF linked in the academic-calendar page footer | `python scripts/seed_calendar.py` | `holiday_calendar` (replaced) |
 | 1 | Academic calendar | academic calendar web page | same run | `academic_calendar` (replaced) |
 | 2 | Curriculum | `data/Core & Electives.xlsx` | `python scripts/parse_curriculum.py` | `data/curriculum.json` |
 | 2 | Timetable | `data/Lecture Data.xlsx`, `data/Lab Data.xlsx` | `python scripts/seed_timetable.py` | `timetables` (replaced) |
@@ -64,20 +64,21 @@ rows holiday_calendar academic_calendar timetables venues faculty staff doctoral
 
 ## 1. Holidays and academic calendar
 
-**Holidays come from `data/holidays.csv`** (`holiday_date,holiday_name`).
-The seed validates every row before it empties `holiday_calendar`, so a bad
-file leaves the previous holidays in place.
+**Both come from the academic-calendar page.** `seed_calendar.py` downloads
+the newest "Holidays <year>" circular linked in its footer and parses the
+page's semester tables. Every row is validated first, and both tables are
+replaced in one transaction, so a bad source leaves the previous calendar in
+place and exits 1.
 
-- [ ] Find the new holiday circular on the university website (linked from the academic calendar page).
-- [ ] Extract it. Only rows whose weekday matches their date are written:
+- [ ] Preview the holidays the seed will write. Only rows whose weekday matches their date are taken:
 
 ```bash
-python scripts/extract_holidays.py <circular PDF URL or path>
+python scripts/extract_holidays.py
 ```
 
-- [ ] Exit code 2 means the PDF is a scan with no text: type the rows into `data/holidays.csv` by hand.
-- [ ] Correct OCR slips in holiday names in the CSV (`Eid-UI-Fitr` → `Eid-ul-Fitr`).
-- [ ] Academic-calendar entries written without a year ("15 - 20 January") are dated with the year passed to `extract_dates_from_range(...)` in `seed_academic_calendar()`; check it matches the semester.
+- [ ] Exit code 2 means the circular is a scan with no text. Type its rows into a CSV (`holiday_date,holiday_name`), then pass it: `python scripts/seed_calendar.py --holidays FILE.csv`.
+- [ ] To correct OCR slips in holiday names (`Eid-UI-Fitr` → `Eid-ul-Fitr`), write the rows out, edit them, and pass the CSV the same way: `python scripts/extract_holidays.py --out FILE.csv`.
+- [ ] Academic-calendar dates written without a year take it from their semester heading: Autumn 2026-27 → 2026, Winter and Summer 2026-27 → 2027.
 - [ ] Run and check:
 
 ```bash
@@ -222,7 +223,7 @@ make test
 ```
 
 - [ ] In web chat, ask one question per dataset: today's timetable, the next holiday, a new faculty member's office, a programme's credit requirement, a book title.
-- [ ] Commit the tracked inputs that changed — `data/holidays.csv`, `data/Core & Electives.xlsx`, `data/curriculum.json`, `data/Lecture Data.xlsx`, `data/Lab Data.xlsx`, `data/library_data.csv` — on a branch, and open a PR against `develop`.
+- [ ] Commit the tracked inputs that changed — `data/Core & Electives.xlsx`, `data/curriculum.json`, `data/Lecture Data.xlsx`, `data/Lab Data.xlsx`, `data/library_data.csv` — on a branch, and open a PR against `develop`.
 
 ---
 

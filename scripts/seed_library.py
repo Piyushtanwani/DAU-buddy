@@ -16,7 +16,7 @@ def main():
     csv_file_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "library_data.csv")
     if not os.path.exists(csv_file_path):
         logger.error(f"CSV file not found: {csv_file_path}")
-        return
+        sys.exit(1)
 
     logger.info("Reading CSV data...")
     records = []
@@ -64,7 +64,7 @@ def main():
         logger.info("Checked/Created library_books table.")
     except Exception as e:
         logger.error(f"Failed to create table: {e}")
-        return
+        sys.exit(1)
 
     # Increase field size limit for large descriptions
     try:
@@ -94,8 +94,8 @@ def main():
     logger.info(f"Loaded {len(records)} records from CSV.")
     
     if not records:
-        logger.info("No records to insert.")
-        return
+        logger.error("No records in the CSV; library_books left unchanged.")
+        sys.exit(1)
 
     insert_query = """
         INSERT INTO library_books (
@@ -129,6 +129,7 @@ def main():
         logger.info(f"Successfully seeded {len(records)} books in {time.time() - start_time:.2f} seconds.")
     except Exception as e:
         logger.error(f"Failed to seed library data: {e}")
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
