@@ -35,6 +35,8 @@ from urllib.parse import urljoin
 import pdfplumber
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 ACADEMIC_CAL_URL = "https://www.daiict.ac.in/academic-calendar"
 # The university site answers 403 to clients without a browser User-Agent.
@@ -59,7 +61,11 @@ class InvalidRows(Exception):
 
 
 def fetch(url: str) -> bytes:
-    response = requests.get(url, headers={"User-Agent": BROWSER_UA}, timeout=60)
+    """GET with up to 3 retries, backing off 1 s, 2 s, 4 s, on a dropped connection or a 5xx."""
+    session = requests.Session()
+    retry = Retry(total=3, backoff_factor=1, status_forcelist=(500, 502, 503, 504), allowed_methods=("GET",))
+    session.mount("https://", HTTPAdapter(max_retries=retry))
+    response = session.get(url, headers={"User-Agent": BROWSER_UA}, timeout=60)
     response.raise_for_status()
     return response.content
 

@@ -222,6 +222,9 @@ def get_refresh(refresh_id: int) -> Dict[str, Any]:
     for step in refresh["steps"]:
         dataset = datasets.get(step["dataset"])
         step["title"] = dataset.title if dataset else step["dataset"]
+    backup = _fetch("SELECT id FROM ingestion_jobs WHERE refresh_id = %s AND kind = 'backup' ORDER BY id DESC LIMIT 1;",
+                    (refresh_id,))
+    refresh["backup_job_id"] = backup[0]["id"] if backup else None
     return refresh
 
 
@@ -302,7 +305,7 @@ def list_uploads(dataset_key: str) -> List[Dict[str, Any]]:
 
 
 def _resolve_uploads(cur, dataset: datasets.Dataset, upload_ids: Optional[List[int]]) -> List[int]:
-    """The chosen Uploads, or each spec's newest Upload. Every spec needs one."""
+    """The chosen Uploads, plus each required spec's newest Upload when none was chosen."""
     chosen: Dict[str, int] = {}
     if upload_ids:
         cur.execute("SELECT id, dataset, upload_name FROM ingestion_uploads WHERE id = ANY(%s);", (list(upload_ids),))
@@ -311,7 +314,7 @@ def _resolve_uploads(cur, dataset: datasets.Dataset, upload_ids: Optional[List[i
                 raise Refused(f"upload {upload_id} belongs to {key}, not {dataset.key}")
             chosen[name] = upload_id
     for spec in dataset.uploads:
-        if spec.name in chosen:
+        if spec.name in chosen or spec.optional:
             continue
         cur.execute("SELECT id FROM ingestion_uploads WHERE dataset = %s AND upload_name = %s "
                     "ORDER BY uploaded_at DESC, id DESC LIMIT 1;", (dataset.key, spec.name))
@@ -319,7 +322,7 @@ def _resolve_uploads(cur, dataset: datasets.Dataset, upload_ids: Optional[List[i
         if not row:
             raise Refused(f"{dataset.title} needs an upload: {spec.label}")
         chosen[spec.name] = row[0]
-    return [chosen[s.name] for s in dataset.uploads]
+    return [chosen[s.name] for s in dataset.uploads if s.name in chosen]
 
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────

@@ -48,7 +48,7 @@ Wizard steps group Datasets; a step is complete when each of its Datasets is app
 | Step | Datasets | Source |
 |---|---|---|
 | 0 | — | Backup + baseline, taken when the Refresh opens |
-| 1 | holidays, academic calendar | holiday circular PDF (Upload); calendar web page (fetched) |
+| 1 | holidays, academic calendar | academic-calendar page and the holiday circular linked in its footer (fetched); a holiday CSV or circular PDF (optional Upload) for a scanned circular |
 | 2 | curriculum, timetable | Core & Electives workbook; lecture and lab workbooks (Uploads) |
 | 3 | venues | room capacity CSV (Upload) |
 | 4 | faculty, staff, scholars | university website (fetched) |
@@ -70,7 +70,7 @@ class Dataset:
     key: str                    # "holidays"
     tables: list[str]           # tables Apply writes
     mode: str                   # "replace" (TRUNCATE + insert) or "upsert"
-    uploads: list[UploadSpec]   # name, allowed extensions, max size; empty for fetched sources
+    uploads: list[UploadSpec]   # name, allowed extensions, max size, optional; empty for fetched sources
     requires: list[str]         # Dataset keys that must be applied first
 
     def parse(self, inputs) -> Staged: ...              # reads Uploads or fetches; returns rows per table

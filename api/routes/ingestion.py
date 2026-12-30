@@ -60,7 +60,7 @@ def list_datasets(actor: str = Depends(require_maintainer)):
             "key": d.key, "title": d.title, "step": d.step, "tables": list(d.tables), "mode": d.mode,
             "requires": list(d.requires),
             "uploads": [{"name": u.name, "label": u.label, "extensions": list(u.extensions),
-                         "max_bytes": u.max_bytes} for u in d.uploads],
+                         "max_bytes": u.max_bytes, "optional": u.optional} for u in d.uploads],
             "last_apply": next((j for j in last if j["kind"] == "apply" and j["status"] == "succeeded"), None),
         })
     return out
