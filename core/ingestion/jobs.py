@@ -3,12 +3,11 @@ Ingestion service: Refreshes, Uploads, jobs and the audit log.
 
 The API and scripts/semester_refresh.py both call these functions; neither
 writes ingestion tables directly. Queueing a job inserts its row and hands its
-id to LAUNCHER, which starts `python -m core.ingestion.worker <job_id>`.
+id to LAUNCHER, which runs core.ingestion.worker.run_job.
 """
 import os
-import subprocess
-import sys
-from typing import Any, BinaryIO, Callable, Dict, List, Optional
+import threading
+from typing import Any, BinaryIO, Callable, Dict, List, Optional, Sequence
 
 import psycopg2
 import psycopg2.errors
@@ -17,7 +16,6 @@ import psycopg2.extras
 from core.database import db_connection
 from core.ingestion import datasets, storage
 
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class Refused(Exception):
@@ -33,21 +31,15 @@ class NotFound(Exception):
 
 
 # ── Launching ─────────────────────────────────────────────────────────────────
-def spawn_worker(job_id: int) -> None:
-    """Run the job in its own process, detached from the API's request.
-    The worker logs to job.log itself; worker.out keeps anything printed
-    before its logging starts, such as an import error."""
-    log = open(storage.job_dir(job_id) / "worker.out", "ab")
-    process = subprocess.Popen(
-        [sys.executable, "-m", "core.ingestion.worker", str(job_id)],
-        cwd=_REPO_ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    # Written at launch, so startup recovery never mistakes a starting worker for a dead one.
-    (storage.job_dir(job_id) / "worker.pid").write_text(str(process.pid))
+def start_thread(job_id: int) -> None:
+    """Run the job on a background thread of this process, so the request that
+    queued it returns at once."""
+    from core.ingestion.worker import run_job
+    threading.Thread(target=run_job, args=(job_id,), name=f"ingestion-job-{job_id}", daemon=True).start()
 
 
-LAUNCHER: Callable[[int], None] = spawn_worker
+# The API starts jobs on a thread; the shell runner runs them inline and waits.
+LAUNCHER: Callable[[int], None] = start_thread
 
 
 # ── Audit ─────────────────────────────────────────────────────────────────────
@@ -159,9 +151,10 @@ def _active_job(cur, refresh_id: int, dataset_key: Optional[str] = None) -> Opti
 
 
 # ── Refreshes ─────────────────────────────────────────────────────────────────
-def open_refresh(name: str, actor: str) -> Dict[str, int]:
+def open_refresh(name: str, actor: str, baseline_tables: Sequence[str] = ()) -> Dict[str, int]:
     """Open a Refresh: one step row per registered Dataset, and a backup job that
-    records the backup and the baseline row counts."""
+    records the backup and the baseline row counts of every Dataset's tables
+    plus `baseline_tables`."""
     name = (name or "").strip()
     if not name:
         raise Refused("a refresh needs a name, e.g. 'Winter 2026-27'")
@@ -182,7 +175,8 @@ def open_refresh(name: str, actor: str) -> Dict[str, int]:
                 "INSERT INTO ingestion_steps (refresh_id, step, dataset) VALUES (%s, %s, %s);",
                 (refresh_id, dataset.step, dataset.key),
             )
-        job_id = _insert_job(cur, kind="backup", actor=actor, refresh_id=refresh_id)
+        job_id = _insert_job(cur, kind="backup", actor=actor, refresh_id=refresh_id,
+                             params={"baseline_tables": list(baseline_tables)})
         record_event(cur, actor, "refresh_opened", refresh_id, job_id, name=name)
     LAUNCHER(job_id)
     return {"refresh_id": refresh_id, "job_id": job_id}
@@ -200,7 +194,10 @@ def retry_backup(refresh_id: int, actor: str) -> int:
             raise Refused(f"refresh {refresh_id} is closed")
         if row[1]:
             raise Refused(f"refresh {refresh_id} already has its backup")
-        job_id = _insert_job(cur, kind="backup", actor=actor, refresh_id=refresh_id)
+        cur.execute("SELECT params FROM ingestion_jobs WHERE refresh_id = %s AND kind = 'backup' ORDER BY id LIMIT 1;",
+                    (refresh_id,))
+        first = cur.fetchone()
+        job_id = _insert_job(cur, kind="backup", actor=actor, refresh_id=refresh_id, params=first[0] if first else None)
         record_event(cur, actor, "backup_retried", refresh_id, job_id)
     LAUNCHER(job_id)
     return job_id
@@ -214,7 +211,7 @@ def list_refreshes() -> List[Dict[str, Any]]:
 
 def get_refresh(refresh_id: int) -> Dict[str, Any]:
     refresh = _one(
-        "SELECT id, name, status, backup_path IS NOT NULL AS backed_up, baseline, opened_by, opened_at, "
+        "SELECT id, name, status, backup_path IS NOT NULL AS backed_up, backup_path, baseline, opened_by, opened_at, "
         "closed_by, closed_at FROM ingestion_refreshes WHERE id = %s;", (refresh_id,))
     refresh["steps"] = _fetch(
         "SELECT step, dataset, state, last_job_id, skip_reason, updated_by, updated_at FROM ingestion_steps "
@@ -444,22 +441,13 @@ def list_jobs(dataset_key: Optional[str] = None, limit: int = 50) -> List[Dict[s
     return _fetch(sql + " ORDER BY id DESC LIMIT %s;", params + [limit])
 
 
-def _worker_alive(job_id: int) -> bool:
-    pid_file = storage.root() / "jobs" / str(job_id) / "worker.pid"
-    try:
-        os.kill(int(pid_file.read_text().strip()), 0)
-    except (OSError, ValueError):
-        return False
-    return True
-
-
 def mark_interrupted() -> int:
-    """Fail jobs left queued or running whose worker process is gone. Called at API
-    startup; a worker that outlived an API restart keeps its job."""
+    """Fail every job left queued or running. Called at API startup, before any
+    job thread exists: a job still marked active died with the previous process."""
     with db_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT id, refresh_id, dataset, kind, wrote_at IS NOT NULL FROM ingestion_jobs "
                     "WHERE status IN ('queued', 'running');")
-        dead = [row for row in cur.fetchall() if not _worker_alive(row[0])]
+        dead = cur.fetchall()
         for job_id, refresh_id, dataset_key, kind, wrote in dead:
             error = ("interrupted after its rows went live: restore it, or preview again" if wrote
                      else "interrupted")

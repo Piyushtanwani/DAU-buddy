@@ -332,14 +332,33 @@ class TestJobLock:
         assert (job["status"], job["error"]) == ("failed", "interrupted")
         jobs.queue_preview("test_items", ACTOR)   # the lock is free again
 
-    def test_a_live_worker_keeps_its_job(self, engine, monkeypatch):
-        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)
+    def test_job_log_holds_only_its_own_thread(self, engine):
+        import logging
+        import threading
+        _upload([(10, "ten")])
+        noise = threading.Event()
+
+        def chat_request():
+            while not noise.is_set():
+                logging.getLogger("api.routes.chat").warning("chat request noise")
+        thread = threading.Thread(target=chat_request)
+        thread.start()
+        try:
+            job_id = jobs.queue_preview("test_items", ACTOR)
+        finally:
+            noise.set()
+            thread.join()
+        log = storage.read_log(job_id)[0]
+        assert "Staged 1 rows" in log and "chat request noise" not in log
+
+    def test_the_api_runs_jobs_on_a_thread(self, engine, monkeypatch):
+        import threading
+        started = []
+        monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self.name))
+        monkeypatch.setattr(jobs, "LAUNCHER", jobs.start_thread)
         _upload([(10, "ten")])
         job_id = jobs.queue_preview("test_items", ACTOR)
-        (storage.job_dir(job_id) / "worker.pid").write_text(str(os.getpid()))
-        assert jobs.mark_interrupted() == 0
-        assert jobs.get_job(job_id)["status"] == "queued"
-        os.remove(storage.job_dir(job_id) / "worker.pid")
+        assert started == [f"ingestion-job-{job_id}"]
         jobs.mark_interrupted()
 
 
@@ -475,17 +494,6 @@ class TestStateConsistency:
         assert _items() == [(1, "old one"), (2, "old two")]
         steps = {s["dataset"]: s["state"] for s in jobs.get_refresh(refresh_id)["steps"]}
         assert steps["test_items"] == steps["test_mirror"] == "pending"
-
-    def test_launch_records_the_worker_pid(self, engine, monkeypatch):
-        class FakeProcess:
-            pid = 424242
-        monkeypatch.setattr(jobs.subprocess, "Popen", lambda *a, **k: FakeProcess())
-        monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)
-        _upload([(10, "ten")])
-        job_id = jobs.queue_preview("test_items", ACTOR)
-        jobs.spawn_worker(job_id)
-        assert (storage.job_dir(job_id) / "worker.pid").read_text() == "424242"
-        jobs.mark_interrupted()
 
     def test_recovered_jobs_keep_their_verdict(self, engine, monkeypatch):
         monkeypatch.setattr(jobs, "LAUNCHER", lambda job_id: None)

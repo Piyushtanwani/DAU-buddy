@@ -136,10 +136,10 @@ Refresh cannot close on rows that are gone.
 
 ## Execution
 
-- **Worker process**: the API inserts a job row and starts `python -m core.ingestion.worker <job_id>`. Chat stays responsive on the single uvicorn worker.
+- **Job thread**: the API inserts a job row and runs it on a background thread, so the request returns at once and chat keeps answering on the single uvicorn worker. The job's `job.log` holds only the lines logged on its own thread. The shell runner runs the same jobs inline.
 - **One job at a time**: a unique partial index on `ingestion_jobs` admits one row with status `queued` or `running`; a second request gets HTTP 409. A second unique partial index admits one open Refresh.
 - **Live log**: the worker appends to `job.log`; the page polls `GET /jobs/{id}/log?offset=n` every 2 s.
-- **Interrupted jobs**: the API writes `worker.pid` as it launches the worker. On API startup, a job still `queued` or `running` whose worker process is gone is marked `failed`, and so is its step. An interrupted Apply whose `wrote_at` is set says so in its error, and offers Restore.
+- **Interrupted jobs**: a job thread dies with its process. On API startup, before any job runs, every job still `queued` or `running` is marked `failed`, and so is its step. An interrupted Apply whose `wrote_at` is set says so in its error, and offers Restore.
 - **Status changes**: a worker starts a job only if it is still `queued`, and records a result only if it is still `running`, so startup recovery's verdict stands.
 - **Fresh answers**: tools read the database on every call; an Apply is visible to the next question without a restart.
 

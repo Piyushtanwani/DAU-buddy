@@ -1,14 +1,12 @@
 """
 Ingestion worker: executes one job.
 
-    python -m core.ingestion.worker <job_id>
-
-core.ingestion.jobs starts it in its own process, so a long scrape or upsert
-never holds the API's single uvicorn worker. Its log is the job's job.log.
+core.ingestion.jobs runs it on a background thread of the API process, or
+inline from the shell runner. Its log is the job's job.log, which holds only
+the lines logged on the job's own thread.
 """
 import logging
-import os
-import sys
+import threading
 import traceback
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +18,8 @@ from core.ingestion import backup, datasets, storage
 from core.ingestion.jobs import _later_applies, record_event, table_counts
 
 logger = config.get_logger("core.ingestion.worker")
+# Job logs record the engine's INFO lines whatever level the host process gives the root logger.
+logging.getLogger("core.ingestion").setLevel(logging.INFO)
 
 
 def _job(cur, job_id: int) -> Dict[str, Any]:
@@ -75,7 +75,7 @@ def _run_backup(job):
     path = storage.refresh_dir(job["refresh_id"]) / "backup.dump"
     logger.info(f"Backing up the database to {path}")
     backup.dump(str(path))
-    tables = datasets.all_tables()
+    tables = sorted(set(datasets.all_tables()) | set((job["params"] or {}).get("baseline_tables", [])))
     with db_connection() as conn, conn.cursor() as cur:
         baseline = table_counts(cur, tables)
         cur.execute("UPDATE ingestion_refreshes SET backup_path = %s, baseline = %s WHERE id = %s;",
@@ -184,13 +184,15 @@ def run_job(job_id: int) -> str:
                     "RETURNING id;", (job_id,))
         if not cur.fetchone():
             raise RuntimeError(f"job {job_id} stopped being queued before it started")
-    (storage.job_dir(job_id) / "worker.pid").write_text(str(os.getpid()))
 
+    # Chat requests log on other threads of the same process; job.log takes only this one's.
+    thread_id = threading.get_ident()
     handler = logging.FileHandler(storage.job_log(job_id), encoding="utf-8")
+    handler.setLevel(logging.INFO)
     handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    handler.addFilter(lambda record: record.thread == thread_id)
     root = logging.getLogger()
     root.addHandler(handler)
-    root.setLevel(logging.INFO)
     try:
         if job["dataset"] is not None and datasets.get(job["dataset"]) is None:
             raise LookupError(f"dataset {job['dataset']!r} is not registered")
@@ -207,16 +209,3 @@ def run_job(job_id: int) -> str:
     with db_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT status FROM ingestion_jobs WHERE id = %s;", (job_id,))
         return cur.fetchone()[0]
-
-
-def main() -> int:
-    if len(sys.argv) != 2 or not sys.argv[1].isdigit():
-        print("usage: python -m core.ingestion.worker <job_id>", file=sys.stderr)
-        return 2
-    from core.ingestion import load_datasets
-    load_datasets()
-    return 0 if run_job(int(sys.argv[1])) == "succeeded" else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
