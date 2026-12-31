@@ -232,3 +232,32 @@ def send_maintainer_alert(subject: str, lines: list[str]) -> None:
         logger.info(f"Alert email sent: {subject}")
     except Exception as e:
         logger.error(f"Failed to send alert email '{subject}': {e}")
+
+
+def send_ingestion_email(subject: str, lines: list) -> None:
+    """Plain-text ingestion notice to the Maintainer list (FEEDBACK_RECIPIENT_EMAILS).
+
+    Called from the ingestion worker process, which has no event loop, so it
+    sends synchronously. A missing SMTP configuration logs and returns: the audit
+    log on the page records the same event.
+    """
+    if not SMTP_USERNAME or not SMTP_PASSWORD or not FEEDBACK_RECIPIENT_EMAILS:
+        logger.warning("SMTP credentials or recipients not set. Skipping ingestion email.")
+        return
+    recipients = [e.strip() for e in FEEDBACK_RECIPIENT_EMAILS.split(",") if e.strip()]
+    if not recipients:
+        return
+
+    msg = MIMEText("\n".join(lines) + f"\n\nSent at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n", "plain")
+    msg['From'] = SMTP_USERNAME
+    msg['To'] = ", ".join(recipients)
+    msg['Subject'] = f"[DAU Buddy] Ingestion: {subject}"
+    try:
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
+        server.starttls()
+        server.login(SMTP_USERNAME, SMTP_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        logger.info(f"Ingestion email sent: {subject}")
+    except Exception as e:
+        logger.error(f"Failed to send ingestion email '{subject}': {e}")

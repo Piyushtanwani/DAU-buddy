@@ -42,3 +42,4 @@ Thumbs.db
 data/documents/
 *.orig
 data/room_capacity.csv
+var/
