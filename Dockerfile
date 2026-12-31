@@ -10,8 +10,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Install system dependencies
+# postgresql-client: pg_dump / pg_restore / psql for ingestion backups and restores.
+# pg_dump refuses a server newer than itself: the client's major version
+# (17 on Debian 13) must be at least the database's.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install Python dependencies first (Docker layer caching)
@@ -25,6 +29,13 @@ COPY scrapers/   /app/scrapers/
 COPY dau_mcp/        /app/dau_mcp/
 COPY frontend/   /app/frontend/
 COPY scripts/    /app/scripts/
+COPY config/     /app/config/
+COPY parsers/    /app/parsers/
+COPY connectors/ /app/connectors/
+
+# Uploads, backups and job logs. Mount a persistent volume here: everything under
+# it must survive a redeploy, and it holds personal contact data.
+ENV INGESTION_DIR=/app/var/ingestion
 COPY .env.example /app/
 
 # Expose port

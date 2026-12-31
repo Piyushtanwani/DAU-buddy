@@ -116,7 +116,9 @@ Preview ran: its summary describes tables that have since changed.
 | faculty, staff, scholars | row count ≥ 90 % of the baseline |
 
 A failed check marks the Apply failed, emails Maintainers, and offers
-**Restore** for each table the Apply wrote.
+**Restore** for that Apply. Restore empties and refills every table the Apply
+wrote in one transaction, from the backup the Apply took first, so foreign keys
+between those tables hold.
 
 **Restore puts back the whole table as it was backed up.** For an `upsert`
 Dataset this also removes rows a later Apply added to that table; the Restore
@@ -129,7 +131,7 @@ confirmation names those later Applies.
 - **Worker process**: the API inserts a job row and starts `python -m core.ingestion.worker <job_id>`. Chat stays responsive on the single uvicorn worker.
 - **One job at a time**: a unique partial index on `ingestion_jobs` admits one row with status `queued` or `running`; a second request gets HTTP 409.
 - **Live log**: the worker appends to `job.log`; the page polls `GET /jobs/{id}/log?offset=n` every 2 s.
-- **Interrupted jobs**: on API startup, jobs still `running` are marked `failed` with the error `interrupted`.
+- **Interrupted jobs**: on API startup, a job still `queued` or `running` whose worker process is gone (`worker.pid`) is marked `failed` with the error `interrupted`.
 - **Caches**: when the API sees an Apply succeed, it calls `clear_context_caches()`, so the serving process drops directory data it holds in memory.
 
 ---
@@ -180,7 +182,8 @@ Maintainer list.
 | Method | Route | Does |
 |---|---|---|
 | GET | `/datasets` | Datasets, their Upload specs, last Apply |
-| POST | `/uploads` | multipart `dataset`, `file` → Upload |
+| GET | `/datasets/{key}/uploads` | a Dataset's Uploads, newest first |
+| POST | `/uploads` | multipart `dataset`, `upload_name`, `file` → Upload |
 | GET | `/refreshes` · `/refreshes/{id}` | Refreshes; one Refresh with its steps |
 | POST | `/refreshes` | `{name}` → opens a Refresh and queues its backup job |
 | POST | `/refreshes/{id}/datasets/{key}/preview` | `{upload_ids?}` → Preview job |
@@ -188,8 +191,9 @@ Maintainer list.
 | POST | `/refreshes/{id}/close` | final checks, summary email; refused while a step is pending |
 | POST | `/datasets/{key}/preview` | Preview outside any Refresh (dataset cards) |
 | POST | `/jobs/{id}/apply` · `/jobs/{id}/reject` | act on a Preview |
-| POST | `/jobs/{id}/restore` | `{table}` → Restore job from that Apply's backup |
-| GET | `/jobs/{id}` · `/jobs/{id}/log?offset=n` | status, summary, checks; log tail |
+| GET | `/jobs/{id}/restore` | what Restore would undo: the tables, and later Applies whose rows it removes |
+| POST | `/jobs/{id}/restore` | Restore job: the Apply's tables, from the backup it took first |
+| GET | `/jobs?dataset=` · `/jobs/{id}` · `/jobs/{id}/log?offset=n` | recent jobs; status, summary, checks; log tail |
 | GET | `/events?refresh_id=` | audit log |
 
 ---

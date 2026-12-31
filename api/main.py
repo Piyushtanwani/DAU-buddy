@@ -74,6 +74,14 @@ def create_app() -> FastAPI:
     def startup_event():
         from core.database import init_pool
         init_pool()
+        from core.ingestion import jobs as ingestion_jobs, load_datasets
+        load_datasets()
+        try:
+            interrupted = ingestion_jobs.mark_interrupted()
+            if interrupted:
+                logger.warning(f"Marked {interrupted} ingestion job(s) interrupted.")
+        except Exception as e:  # ingestion tables absent: scripts/migrate_add_ingestion.sql not applied
+            logger.error(f"Ingestion startup check failed: {e}")
 
     @app.on_event("shutdown")
     def shutdown_event():
