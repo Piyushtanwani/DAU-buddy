@@ -1,36 +1,37 @@
 """
 semester_refresh.py — Semester Data Refresh Runner
 ==================================================
-Runs docs/semester-checklist.md step by step: checks each step's inputs, asks
-before running it, runs the seed scripts, then checks the database against
-fixed rules. The first failed check stops the run and prints the restore and
-resume commands.
+Runs docs/semester-checklist.md from a shell, step by step, asking before each.
+The first failed check stops the run and prints how to restore and resume.
+
+A step whose Datasets are registered in core.ingestion runs exactly as the
+maintainer page runs it: Preview, a summary to read, Apply, checks, all
+recorded in the same Refresh. The other steps run their seed scripts and check
+row counts against the Refresh's baseline.
 
 Usage:
     python scripts/semester_refresh.py                 # every step, asking before each
     python scripts/semester_refresh.py --from 4        # resume at step 4
     python scripts/semester_refresh.py --only 1        # one step
-    python scripts/semester_refresh.py --dry-run       # inputs and current state only; writes nothing
+    python scripts/semester_refresh.py --dry-run       # parse and summarise every input; write nothing
     python scripts/semester_refresh.py --yes           # no prompts
-    python scripts/semester_refresh.py --holidays F.csv  # holidays typed from a scanned circular
+    python scripts/semester_refresh.py --upload holidays.circular=F.csv   # a Dataset's optional Upload
 
 Steps:
-    0 backup + baseline   1 calendar          2 curriculum + timetable   3 venues
-    4 people              5 documents         6 library                  7 tests
+    0 open refresh (backup + baseline)   1 calendar   2 curriculum + timetable   3 venues
+    4 people   5 documents   6 library   7 tests + close
 
-State for one refresh lives in ~/dau-buddy-refresh/<date>/: the pg_dump backup
-(custom format, restorable per table) and baseline.json, the row counts taken
-before step 1. A later run on the same day reuses both, so a resumed run is
-compared with the database as it was before the refresh began. A dry run
-reads and validates every input, writes no file and changes no table.
+Step 0 opens a Refresh, or resumes the one already open: its backup and
+baseline are taken once, so a resumed run is compared with the database as it
+was before the refresh began.
 """
 import argparse
 import csv
 import datetime
+import getpass
 import glob
 import json
 import os
-import shutil
 import subprocess
 import sys
 
@@ -59,11 +60,10 @@ LIBRARY_HEADER = [
     "Place_Publisher", "Year", "Pages", "Class_No", "description", "poster_url", "book_url",
 ]
 
-# Tables each step writes; a failed step prints the commands that restore them
-# together from the backup. personal_schedule_modifications holds a foreign key
-# to timetables, so the two are emptied and refilled in the same transaction.
+# Tables each seed-script step writes; a failed step prints the commands that
+# restore them together from the Refresh's backup. personal_schedule_modifications
+# holds a foreign key to timetables, so the two are emptied and refilled together.
 STEP_TABLES = {
-    1: ["holiday_calendar", "academic_calendar"],
     2: ["timetables", "personal_schedule_modifications", "venues"],
     3: ["venues"],
     4: ["faculty", "staff", "doctoral_scholars"],
@@ -75,6 +75,9 @@ TRACKED_INPUTS = [
     "data/Core & Electives.xlsx", "data/curriculum.json",
     "data/Lecture Data.xlsx", "data/Lab Data.xlsx", "data/library_data.csv",
 ]
+
+ACTOR = f"shell:{getpass.getuser()}"
+SUMMARY_ROWS = 25
 
 
 class StepFailed(Exception):
@@ -131,13 +134,15 @@ def warn_if_stale(path, confirm):
 
 
 def no_drop(table, baseline, max_drop=0.0):
+    check(table in baseline, f"the refresh baseline counts {table} (open the refresh from this runner)")
     now, before = count(table), baseline[table]
     floor = int(before * (1 - max_drop))
     check(now >= floor, f"{table}: {before} -> {now} (must stay >= {floor})")
 
 
 def run_script(ctx, number, script, label, *args):
-    ctx.wrote_step = number
+    if ctx.refresh and ctx.refresh.get("backup_path"):
+        ctx.restore_from = (STEP_TABLES[number], ctx.refresh["backup_path"])
     if args:
         print(INFO(f"{label} ..."))
         result = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args], cwd=ROOT)
@@ -146,72 +151,91 @@ def run_script(ctx, number, script, label, *args):
         check(run(script, label), f"{label} exited 0")
 
 
-# ── Steps ─────────────────────────────────────────────────────────────────────
-def step_backup(ctx):
-    if os.path.exists(ctx.backup) and os.path.exists(ctx.baseline_path):
-        print(OK(f"reusing today's backup {ctx.backup}"))
-        print(OK(f"reusing today's baseline {ctx.baseline_path}"))
-        return
+# ── Engine steps ──────────────────────────────────────────────────────────────
+def step_refresh(ctx):
+    from core.ingestion import jobs
     if ctx.dry_run:
-        print(SKIP("backup and baseline are taken on a real run"))
+        for table in TABLES:
+            print(INFO(f"{table}: {count(table)} rows now"))
         return
-    os.makedirs(ctx.state_dir, mode=0o700, exist_ok=True)
-    check(shutil.which("pg_dump") is not None, "pg_dump is on PATH")
-    env = dict(os.environ, PGPASSWORD=os.getenv("DB_PASSWORD", ""))
-    print(INFO(f"pg_dump -> {ctx.backup} ..."))
-    result = subprocess.run(
-        ["pg_dump", "-Fc", "-h", os.getenv("DB_HOST", "localhost"), "-p", os.getenv("DB_PORT", "5432"),
-         "-U", os.getenv("DB_USER", "postgres"), "-f", ctx.backup, os.getenv("DB_NAME", "daiict_db")],
-        env=env,
-    )
-    check(result.returncode == 0 and os.path.getsize(ctx.backup) > 0, "backup written")
-    with open(ctx.baseline_path, "w") as f:
-        json.dump(counts(), f, indent=2)
-    print(OK(f"baseline written to {ctx.baseline_path}"))
+    open_refresh = next((r for r in jobs.list_refreshes() if r["status"] == "open"), None)
+    if open_refresh:
+        print(OK(f"resuming refresh {open_refresh['name']!r} (id {open_refresh['id']})"))
+        refresh_id = open_refresh["id"]
+        if not jobs.get_refresh(refresh_id)["backed_up"]:
+            print(INFO("its backup failed: taking it again ..."))
+            jobs.retry_backup(refresh_id, ACTOR)
+    else:
+        name = ctx.name or f"Refresh {datetime.date.today().isoformat()}"
+        print(INFO(f"opening refresh {name!r}: backing up the database ..."))
+        refresh_id = jobs.open_refresh(name, ACTOR, baseline_tables=TABLES)["refresh_id"]
+    refresh = jobs.get_refresh(refresh_id)
+    check(refresh["backed_up"], "backup and baseline recorded")
+    ctx.refresh = refresh
 
 
-def step_calendar(ctx):
-    import extract_holidays
-    import seed_calendar
+def print_summary(summary):
+    if summary.get("source"):
+        print(INFO(f"source: {summary['source']}"))
+    for table, value in summary.items():
+        if isinstance(value, dict) and "live" in value and "staged" in value:
+            print(INFO(f"{table}: {value['live']} rows now -> {value['staged']} staged"))
+    for warning in summary.get("warnings", []):
+        print(_c("33;1", f"[WARN] {warning}"))
+    for section in summary.get("sections", []):
+        print(_c("2", f"      {section['title']} ({len(section['rows'])}): {' | '.join(section['columns'])}"))
+        for row in section["rows"][:SUMMARY_ROWS]:
+            print(_c("2", f"      {' | '.join(str(c) for c in row)}"))
+        if len(section["rows"]) > SUMMARY_ROWS:
+            print(_c("2", f"      ... {len(section['rows']) - SUMMARY_ROWS} more"))
+
+
+def run_dataset(ctx, dataset):
+    from core.database import db_connection
+    from core.ingestion import jobs
+    print(_c("1", f"  {dataset.title}"))
+    paths = {name: path for (key, name), path in ctx.uploads.items() if key == dataset.key}
+    if ctx.dry_run:
+        staged = dataset.parse(paths)
+        with db_connection() as conn, conn.cursor() as cur:
+            summary = dataset.summarise(staged, cur)
+            conn.rollback()
+        print_summary({**summary, "warnings": staged.warnings})
+        return
+    step = next(s for s in jobs.get_refresh(ctx.refresh["id"])["steps"] if s["dataset"] == dataset.key)
+    if step["state"] in ("applied", "skipped"):
+        print(OK(f"{dataset.title} already {step['state']} in this refresh"))
+        return
     try:
-        page_html = extract_holidays.fetch(extract_holidays.ACADEMIC_CAL_URL).decode("utf-8", "replace")
-        source = ctx.holidays or extract_holidays.find_circular_url(page_html)
-        _, rows = extract_holidays.load(source)
-    except extract_holidays.InvalidRows as e:
-        for error in e.errors:
-            print(FAIL(error))
-        raise StepFailed("holiday rows failed validation")
-    except extract_holidays.NoRows as e:
-        print(FAIL(f"{e}: a scanned circular has no text layer"))
-        print(INFO("Type its rows into a CSV (holiday_date,holiday_name), then pass --holidays FILE.csv"))
-        raise StepFailed("no holiday rows")
-    except Exception as e:
-        check(False, f"holiday circular read ({type(e).__name__}: {e})")
-    years = sorted({str(day.year) for day, _ in rows})
-    print(OK(f"{len(rows)} holidays, year(s) {', '.join(years)}, from {source}"))
-    for day, name in rows:
-        print(_c("2", f"      {day:%Y-%m-%d} {day:%a}  {name}"))
-    try:
-        academic = seed_calendar.parse_academic_calendar(page_html)
-    except ValueError as e:
+        upload_ids = [jobs.register_upload(dataset.key, name, open(path, "rb"), os.path.basename(path), ACTOR)
+                      for name, path in paths.items()]
+        preview = jobs.get_job(jobs.queue_preview(dataset.key, ACTOR, ctx.refresh["id"], upload_ids))
+        check(preview["status"] == "succeeded", f"{dataset.title} preview ({preview['error'] or 'ok'})")
+        print_summary(preview["summary"])
+        if not ctx.confirm(f"Apply {dataset.title}?"):
+            jobs.reject_preview(preview["id"], ACTOR)
+            raise StepFailed(f"{dataset.title} not applied")
+        applied = jobs.get_job(jobs.queue_apply(preview["id"], ACTOR))
+    except jobs.Refused as e:
         check(False, str(e))
-    semesters = sorted({r[4] for r in academic})
-    print(OK(f"{len(academic)} academic calendar rows: {', '.join(semesters)}"))
-    if not ctx.dry_run:
-        if not ctx.confirm("Replace holiday_calendar and academic_calendar with these?"):
-            raise StepFailed("calendar not confirmed")
-        run_script(ctx, 1, "seed_calendar.py", "Holidays and academic calendar",
-                   *(["--holidays", ctx.holidays] if ctx.holidays else []))
-        check(count("holiday_calendar") == len(rows), f"holiday_calendar has the {len(rows)} holidays read")
-    today = datetime.date.today()
-    check(query("SELECT count(*) FROM holiday_calendar WHERE holiday_date >= %s", (today,))[0][0] > 0,
-          "an upcoming holiday exists")
-    check(query("SELECT count(*) FROM academic_calendar WHERE start_date >= %s", (today,))[0][0] > 0,
-          "an upcoming academic-calendar event exists")
-    ask_tool("get_next_holiday")
-    ask_tool("get_next_academic_event")
+    for c in applied["checks"] or []:
+        print((OK if c["passed"] else FAIL)(f"{c['rule']} — {c['detail']}"))
+    if applied["status"] != "succeeded":
+        if applied["wrote_at"]:
+            from core.ingestion import storage
+            ctx.restore_from = (list(dataset.tables), str(storage.job_dir(applied["id"]) / "backup.dump"))
+        check(False, f"{dataset.title} apply ({applied['error']})")
 
 
+def dataset_step(number):
+    def run_step(ctx):
+        from core.ingestion import datasets
+        for dataset in sorted((d for d in datasets.REGISTRY.values() if d.step == number), key=lambda d: d.key):
+            run_dataset(ctx, dataset)
+    return run_step
+
+
+# ── Seed-script steps ─────────────────────────────────────────────────────────
 def step_timetable(ctx):
     inputs = [os.path.join(DATA, n) for n in ("Core & Electives.xlsx", "Lecture Data.xlsx", "Lab Data.xlsx")]
     for path in inputs:
@@ -283,27 +307,42 @@ def step_library(ctx):
 
 
 def step_tests(ctx):
-    if not ctx.dry_run:
-        result = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests"], cwd=ROOT)
-        check(result.returncode == 0, "test suite passes")
-    print(INFO("Restart the API server so it serves the new data."))
+    if ctx.dry_run:
+        return
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests"], cwd=ROOT)
+    check(result.returncode == 0, "test suite passes")
     changed = subprocess.run(["git", "status", "--short", "--", *TRACKED_INPUTS],
                              cwd=ROOT, capture_output=True, text=True).stdout.strip()
     print(INFO("Tracked inputs to commit:" if changed else "No tracked inputs changed."))
     if changed:
         print(changed)
+    if ctx.refresh and ctx.confirm(f"Close refresh {ctx.refresh['name']!r}?"):
+        from core.ingestion import jobs
+        try:
+            for table, c in jobs.close_refresh(ctx.refresh["id"], ACTOR).items():
+                print(INFO(f"{table}: {c['before']} -> {c['after']}"))
+        except jobs.Refused as e:
+            check(False, str(e))
 
 
-STEPS = [
-    (0, "Backup and baseline", step_backup),
-    (1, "Holidays and academic calendar", step_calendar),
-    (2, "Curriculum and timetable", step_timetable),
-    (3, "Venues", step_venues),
-    (4, "Faculty, staff and doctoral scholars", step_people),
-    (5, "Academic documents", step_documents),
-    (6, "Library catalogue", step_library),
-    (7, "Tests and wrap-up", step_tests),
-]
+STEP_TITLES = {
+    0: "Open refresh: backup and baseline", 1: "Holidays and academic calendar", 2: "Curriculum and timetable",
+    3: "Venues", 4: "Faculty, staff and doctoral scholars", 5: "Academic documents", 6: "Library catalogue",
+    7: "Tests and close",
+}
+SCRIPT_STEPS = {2: step_timetable, 3: step_venues, 4: step_people, 5: step_documents, 6: step_library}
+
+
+def steps():
+    """(number, title, fn): a step with registered Datasets runs through the engine."""
+    from core.ingestion import datasets
+    with_datasets = {d.step for d in datasets.REGISTRY.values()}
+    out = [(0, STEP_TITLES[0], step_refresh)]
+    for number in range(1, 7):
+        fn = dataset_step(number) if number in with_datasets else SCRIPT_STEPS.get(number)
+        if fn:
+            out.append((number, STEP_TITLES[number], fn))
+    return out + [(7, STEP_TITLES[7], step_tests)]
 
 
 # ── Runner ────────────────────────────────────────────────────────────────────
@@ -311,21 +350,22 @@ class Context:
     def __init__(self, args):
         self.dry_run = args.dry_run
         self.assume_yes = args.yes
-        self.holidays = args.holidays
-        self.state_dir = os.path.expanduser(os.path.join("~", "dau-buddy-refresh", datetime.date.today().isoformat()))
-        self.backup = os.path.join(self.state_dir, "backup.dump")
-        self.baseline_path = os.path.join(self.state_dir, "baseline.json")
-        self.wrote_step = None
-        self._baseline = None
+        self.name = args.name
+        self.uploads = {}
+        for spec in args.upload or []:
+            key, _, path = spec.partition("=")
+            dataset, _, name = key.partition(".")
+            if not (dataset and name and path):
+                raise SystemExit(f"--upload takes DATASET.NAME=PATH, got {spec!r}")
+            self.uploads[(dataset, name)] = path
+        self.refresh = None
+        self.restore_from = None   # (tables, backup) a failed step wrote
 
     @property
     def baseline(self):
-        if self._baseline is None:
-            if not os.path.exists(self.baseline_path):
-                raise StepFailed(f"no baseline at {self.baseline_path}: run step 0 first")
-            with open(self.baseline_path) as f:
-                self._baseline = json.load(f)
-        return self._baseline
+        if not self.refresh:
+            raise StepFailed("no open refresh: run step 0 first")
+        return self.refresh["baseline"] or {}
 
     def confirm(self, prompt):
         if self.assume_yes:
@@ -340,16 +380,30 @@ class Context:
         return answer if answer in ("y", "s") else "q"
 
 
+def skip_datasets(ctx, number):
+    """Record a skipped engine step in the Refresh, with the reason."""
+    from core.ingestion import datasets, jobs
+    keys = [d.key for d in datasets.REGISTRY.values() if d.step == number]
+    if ctx.dry_run or not ctx.refresh or not keys:
+        return
+    reason = input(_c("1", "  Reason, for the audit log: ")).strip() or "skipped from the shell"
+    for key in keys:
+        try:
+            jobs.skip_step(ctx.refresh["id"], key, reason, ACTOR)
+        except jobs.Refused as e:
+            print(INFO(str(e)))
+
+
 def print_recovery(ctx, number):
     print(_c("31;1", f"\nStopped at step {number}."))
-    tables = STEP_TABLES.get(ctx.wrote_step, [])
-    if tables and os.path.exists(ctx.backup):
-        sql = os.path.join(ctx.state_dir, f"restore-step{ctx.wrote_step}.sql")
-        print(f"Step {ctx.wrote_step} wrote {', '.join(tables)}. Restore them together from the backup:")
-        print(f"  pg_restore --data-only {' '.join('-t ' + t for t in tables)} -f {sql} {ctx.backup}")
+    if ctx.restore_from:
+        tables, backup = ctx.restore_from
+        sql = os.path.join(os.path.dirname(backup), "restore.sql")
+        print(f"Step {number} wrote {', '.join(tables)}. Restore them together from {backup}:")
+        print(f"  pg_restore --data-only {' '.join('-t ' + t for t in tables)} -f {sql} {backup}")
         print(f'  psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -X -v ON_ERROR_STOP=1 --single-transaction '
               f'-c "TRUNCATE {", ".join(tables)}" -f {sql}')
-        if ctx.wrote_step == 2:
+        if number == 2:
             print("  git checkout -- data/curriculum.json")
     print(f"Fix the cause, then resume:\n  python scripts/semester_refresh.py --from {number}")
 
@@ -358,27 +412,36 @@ def main():
     parser = argparse.ArgumentParser(description="Run the semester data refresh checklist.")
     parser.add_argument("--from", dest="start", type=int, default=0, help="first step to run (0-7)")
     parser.add_argument("--only", type=int, help="run just this step")
-    parser.add_argument("--dry-run", action="store_true", help="check inputs and current state; write nothing")
+    parser.add_argument("--dry-run", action="store_true", help="parse and summarise every input; write nothing")
     parser.add_argument("--yes", action="store_true", help="answer yes to every prompt")
-    parser.add_argument("--holidays", help="step 1's holiday source: a CSV, or a circular PDF URL or path; "
-                                           "default: the circular linked from the academic-calendar page")
+    parser.add_argument("--name", help="name of a new refresh (default: 'Refresh <date>')")
+    parser.add_argument("--upload", action="append", metavar="DATASET.NAME=PATH",
+                        help="a file for a Dataset's Upload, e.g. holidays.circular=typed.csv")
     args = parser.parse_args()
 
     load_dotenv_if_available()
+    from core.ingestion import jobs, load_datasets, worker
+    load_datasets()
+    jobs.LAUNCHER = worker.run_job   # jobs run inline: each call returns once its job has finished
+
     ctx = Context(args)
-    selected = [s for s in STEPS if (s[0] == args.only if args.only is not None else s[0] >= args.start)]
-    print(_c("34;1", f"\nSemester data refresh — {'dry run' if ctx.dry_run else 'live'} — state in {ctx.state_dir}\n"))
+    print(_c("34;1", f"\nSemester data refresh — {'dry run' if ctx.dry_run else 'live'}\n"))
+    all_steps = steps()
+    if not ctx.dry_run and (args.only or args.start) and (args.only != 0):
+        step_refresh(ctx)   # a resumed run needs the open refresh's baseline and backup
+    selected = [s for s in all_steps if (s[0] == args.only if args.only is not None else s[0] >= args.start)]
 
     for number, title, fn in selected:
         print(_c("34;1", f"── Step {number}: {title} " + "─" * max(0, 50 - len(title))))
         choice = ctx.choose(number, title)
         if choice == "s":
+            skip_datasets(ctx, number)
             print(SKIP(f"step {number}"))
             continue
         if choice == "q":
             print(f"Quit. Resume with: python scripts/semester_refresh.py --from {number}")
             sys.exit(0)
-        ctx.wrote_step = None
+        ctx.restore_from = None
         try:
             fn(ctx)
         except StepFailed:

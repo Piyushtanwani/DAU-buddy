@@ -225,31 +225,47 @@ class TestSeedCalendarMain:
 class TestRunner:
 
     @pytest.fixture
-    def runner(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
+    def runner(self):
         import semester_refresh
+        from core.ingestion import load_datasets
+        load_datasets()
         return semester_refresh
 
-    def _ctx(self, runner, dry_run):
-        return runner.Context(argparse.Namespace(dry_run=dry_run, yes=True, holidays=None))
+    def _ctx(self, runner, dry_run, upload=None):
+        return runner.Context(argparse.Namespace(dry_run=dry_run, yes=True, name=None, upload=upload))
 
-    def test_dry_run_backup_step_creates_no_directory(self, runner, tmp_path):
+    def test_steps_with_datasets_run_through_the_engine(self, runner):
+        steps = {number: fn for number, _, fn in runner.steps()}
+        assert steps[1].__name__ == "run_step"           # holidays and academic calendar Datasets
+        assert steps[2] is runner.step_timetable        # a seed-script step
+        assert sorted(steps) == list(range(8))
+
+    def test_dry_run_summarises_the_circular_without_writing(self, runner, capsys):
         ctx = self._ctx(runner, dry_run=True)
-        runner.step_backup(ctx)
-        assert not os.path.exists(tmp_path / "dau-buddy-refresh")
+        with patch.object(extract_holidays, "fetch", lambda url: PAGE.encode()), \
+             patch.object(extract_holidays, "read_pdf_text", lambda source: CIRCULAR_TEXT), \
+             patch("core.ingestion.jobs.queue_preview") as queued:
+            runner.dataset_step(1)(ctx)
+        out = capsys.readouterr().out
+        assert "holiday_calendar:" in out and "-> 4 staged" in out and "Ramjan-Eid" in out
+        queued.assert_not_called()
 
-    def test_dry_run_calendar_step_validates_the_circular(self, runner):
+    def test_dry_run_fails_on_an_invalid_circular(self, runner):
         ctx = self._ctx(runner, dry_run=True)
         with patch.object(extract_holidays, "fetch", lambda url: PAGE.encode()), \
              patch.object(extract_holidays, "read_pdf_text", lambda source: "1. A 01 January 2027 Monday\n"):
-            with pytest.raises(runner.StepFailed, match="failed validation"):
-                runner.step_calendar(ctx)
+            with pytest.raises(InvalidRows, match="says Monday"):
+                runner.dataset_step(1)(ctx)
+
+    def test_upload_flag_names_dataset_and_upload(self, runner):
+        ctx = self._ctx(runner, dry_run=True, upload=["holidays.circular=typed.csv"])
+        assert ctx.uploads == {("holidays", "circular"): "typed.csv"}
+        with pytest.raises(SystemExit, match="DATASET.NAME=PATH"):
+            self._ctx(runner, dry_run=True, upload=["typed.csv"])
 
     def test_recovery_restores_every_table_the_failed_step_wrote(self, runner, capsys):
         ctx = self._ctx(runner, dry_run=False)
-        os.makedirs(ctx.state_dir)
-        open(ctx.backup, "w").close()
-        ctx.wrote_step = 2
+        ctx.restore_from = (runner.STEP_TABLES[2], "/backups/refresh/backup.dump")
         runner.print_recovery(ctx, 2)
         out = capsys.readouterr().out
         assert "-t timetables -t personal_schedule_modifications -t venues" in out
@@ -257,8 +273,7 @@ class TestRunner:
         assert "--single-transaction" in out and "git checkout -- data/curriculum.json" in out
 
     def test_failure_before_any_write_prints_no_restore(self, runner, capsys):
-        ctx = self._ctx(runner, dry_run=False)
-        runner.print_recovery(ctx, 3)
+        runner.print_recovery(self._ctx(runner, dry_run=False), 3)
         assert "pg_restore" not in capsys.readouterr().out
 
 
