@@ -1,0 +1,45 @@
+/* Semester refresh wizard (frontend/js/ingestion.js) */
+.ingestion-section { margin-top: 40px; }
+.ing-title { color: #0f3b73; font-size: 22px; font-weight: 700; margin: 0 0 20px; }
+.ing-muted { color: #666; font-size: 13px; }
+.ing-refresh-head { display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid #eee; padding-bottom: 12px; margin-bottom: 8px; font-size: 17px; }
+.ing-step { padding: 14px 0; border-bottom: 1px solid #f0f0f0; }
+.ing-step:last-child { border-bottom: none; }
+.ing-step h4 { margin: 0 0 10px; color: #0f3b73; font-size: 15px; }
+.ing-dataset { background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px 14px; margin-bottom: 10px; }
+.ing-dataset-head { margin-bottom: 6px; }
+.ing-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.ing-upload { margin: 6px 0; font-size: 14px; }
+.ing-input { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 4px; min-width: 240px; font-size: 14px; }
+
+.ing-btn { padding: 7px 14px; border-radius: 4px; border: 1px solid #0f3b73; background: #fff; color: #0f3b73;
+    font-weight: 600; font-size: 13px; cursor: pointer; }
+.ing-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ing-primary { background: #0f3b73; color: #fff; }
+.ing-danger { border-color: #b91c1c; color: #b91c1c; }
+.ing-quiet { border-color: #cbd5e1; color: #475569; }
+.ing-link { background: none; border: none; color: #0f3b73; text-decoration: underline; cursor: pointer; font-size: 12px; padding: 0; }
+
+.ing-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600;
+    background: #e2e8f0; color: #334155; }
+.ing-previewed, .ing-job-queued, .ing-job-running { background: #fef3c7; color: #92400e; }
+.ing-applied, .ing-job-succeeded { background: #dcfce7; color: #166534; }
+.ing-failed, .ing-job-failed { background: #fee2e2; color: #b91c1c; }
+.ing-skipped, .ing-job-rejected { background: #f1f5f9; color: #64748b; }
+.ing-job-line { margin: 6px 0; }
+
+.ing-log { background: #0f172a; color: #e2e8f0; font-size: 12px; padding: 10px; border-radius: 4px;
+    max-height: 220px; overflow: auto; white-space: pre-wrap; }
+.ing-summary ul { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+.ing-summary details { margin-top: 8px; }
+.ing-summary summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.ing-table { margin-top: 6px; font-size: 13px; }
+.ing-table th, .ing-table td { padding: 6px 10px; }
+.ing-checks { list-style: none; padding: 0; margin: 8px 0; font-size: 14px; }
+.ing-pass { color: #166534; }
+.ing-fail { color: #b91c1c; font-weight: 600; }
+.ing-warning { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; padding: 6px 10px; border-radius: 4px;
+    margin: 6px 0; font-size: 13px; }
+.ing-error { background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; }
+.ing-info { background: #e0f2fe; border: 1px solid #bae6fd; color: #075985; padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; }

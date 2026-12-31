@@ -15,11 +15,14 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 @dataclass(frozen=True)
 class UploadSpec:
-    """One file a Dataset reads. `name` keys the file in `parse(inputs)`."""
+    """One file a Dataset reads. `name` keys the file in `parse(inputs)`. An
+    optional Upload is read only when the Preview names it; a required one
+    defaults to the newest Upload of that name."""
     name: str
     label: str
     extensions: Sequence[str]
     max_bytes: int = MAX_UPLOAD_BYTES
+    optional: bool = False
 
 
 @dataclass
@@ -28,6 +31,7 @@ class Staged:
     columns: Dict[str, List[str]]
     rows: Dict[str, List[list]]
     warnings: List[str] = field(default_factory=list)
+    meta: Dict[str, Any] = field(default_factory=dict)   # for summarise only; never staged
 
     def count(self, table: str) -> int:
         return len(self.rows.get(table, []))

@@ -5,7 +5,9 @@ Design: docs/admin-ingestion.md.
 import importlib
 
 # Modules that register Datasets with core.ingestion.datasets.register.
-DATASET_MODULES: list = []
+DATASET_MODULES: list = [
+    "core.ingestion.calendar_datasets",
+]
 
 
 def load_datasets() -> None:

@@ -70,6 +70,24 @@ class TestFindCircular:
         page = '<a href="/files/circular.pdf">Holidays 2029</a><a href="/files/Holiday-List-2027.pdf">x</a>'
         assert find_circular_url(page).endswith("/files/circular.pdf")
 
+    def test_fetch_retries_on_both_schemes(self):
+        mounted = {}
+
+        class FakeSession:
+            def mount(self, prefix, adapter):
+                mounted[prefix] = adapter.max_retries.total
+
+            def get(self, url, **kwargs):
+                class Response:
+                    content = b"ok"
+
+                    def raise_for_status(self):
+                        pass
+                return Response()
+        with patch.object(extract_holidays.requests, "Session", FakeSession):
+            assert extract_holidays.fetch("http://example.invalid/circular.pdf") == b"ok"
+        assert mounted == {"https://": 3, "http://": 3}
+
     def test_page_without_a_circular_raises(self):
         with pytest.raises(LookupError, match="no holiday circular"):
             find_circular_url('<a href="/files/Fee-Structure-2027.pdf">Fees</a>')

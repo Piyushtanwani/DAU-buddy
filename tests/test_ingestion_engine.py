@@ -247,6 +247,15 @@ class TestUploads:
             jobs.register_upload("test_items", "items", io.BytesIO(b"x" * 11), "items.csv", ACTOR)
         assert os.listdir(storage.root() / "tmp") == []
 
+    def test_optional_upload_is_read_only_when_chosen(self, engine, monkeypatch):
+        monkeypatch.setattr(FakeItems, "uploads", (UploadSpec("items", "Items CSV", (".csv",), optional=True),))
+        monkeypatch.setattr(FakeItems, "parse", lambda self, inputs: Staged(
+            columns={ITEMS: ["id", "name"]}, rows={ITEMS: [[1, "from upload" if inputs else "fetched"]]}))
+        upload_id = _upload([(10, "ten")])
+        unchosen = jobs.get_job(jobs.queue_preview("test_items", ACTOR))
+        chosen = jobs.get_job(jobs.queue_preview("test_items", ACTOR, upload_ids=[upload_id]))
+        assert (unchosen["upload_ids"], chosen["upload_ids"]) == ([], [upload_id])
+
     def test_upload_path_ignores_directories_in_the_name(self, engine):
         upload_id = jobs.register_upload("test_items", "items", io.BytesIO(b"id,name\n"), "../../etc/passwd.csv", ACTOR)
         files = os.listdir(storage.root() / "uploads" / str(upload_id))
@@ -261,6 +270,7 @@ class TestRefreshes:
         refresh = jobs.get_refresh(opened["refresh_id"])
         assert jobs.get_job(opened["job_id"])["status"] == "succeeded"
         assert refresh["backed_up"] is True
+        assert refresh["backup_job_id"] == opened["job_id"]
         assert refresh["baseline"] == {DEP: 0, ITEMS: 2}
         assert [(s["dataset"], s["state"]) for s in refresh["steps"]] == [
             ("test_items", "pending"), ("test_dependent", "pending")]
@@ -398,6 +408,7 @@ class TestStateConsistency:
         monkeypatch.setattr(jobs, "LAUNCHER", worker.run_job)
         retry = jobs.get_job(jobs.retry_backup(opened["refresh_id"], ACTOR))
         assert retry["status"] == "succeeded"
+        assert jobs.get_refresh(opened["refresh_id"])["backup_job_id"] == retry["id"]
         with pytest.raises(jobs.Refused, match="already has its backup"):
             jobs.retry_backup(opened["refresh_id"], ACTOR)
         assert jobs.get_job(jobs.queue_preview("test_items", ACTOR, opened["refresh_id"]))["status"] == "succeeded"
