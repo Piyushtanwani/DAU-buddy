@@ -210,3 +210,25 @@ The DAU Buddy Team
 async def send_feedback_resolution_email_async(user_email: str, subject: str, category: str):
     """Sends the feedback resolution email in a background thread."""
     await run_in_threadpool(_send_feedback_resolution_email_sync, user_email, subject, category)
+
+
+def send_maintainer_alert(subject: str, lines: list[str]) -> None:
+    """Email `subject` and `lines` as plain text to the Maintainers. A send
+    failure is logged, never raised."""
+    recipients = config.get_feedback_recipient_emails()
+    if not SMTP_USERNAME or not SMTP_PASSWORD or not recipients:
+        logger.warning(f"SMTP credentials or recipients not set. Skipping alert: {subject}")
+        return
+    msg = MIMEText("\n".join(lines) + "\n\nSent by DAU Buddy.\n", "plain")
+    msg["From"] = SMTP_USERNAME
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = f"[DAU Buddy] {subject}"
+    try:
+        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=30)
+        server.starttls()
+        server.login(SMTP_USERNAME, SMTP_PASSWORD)
+        server.send_message(msg)
+        server.quit()
+        logger.info(f"Alert email sent: {subject}")
+    except Exception as e:
+        logger.error(f"Failed to send alert email '{subject}': {e}")

@@ -1,5 +1,4 @@
 import os
-import time
 import json
 import requests
 import asyncio
@@ -11,29 +10,20 @@ from core.schemas import ChatMessage
 # Tool surface is derived from the unified MCP server via the bridge —
 # declarations and dispatch are never hand-maintained here.
 from api.services import tool_bridge
+from api.services import provider_health
 
 logger = config.get_logger("api.services.openai")
 
 # ==============================================================================
-# OpenAI API Availability Circuit Breaker
+# OpenAI API availability: cooldown after a failure (api/services/provider_health.py)
 # ==============================================================================
-_openai_healthy: bool = True
-_openai_last_check: float = 0.0
-_OPENAI_COOLDOWN: float = 60.0
-
 def is_openai_available() -> bool:
-    global _openai_healthy, _openai_last_check
-    if not _openai_healthy:
-        if time.time() - _openai_last_check < _OPENAI_COOLDOWN:
-            return False
-        _openai_healthy = True
-    return True
+    """False inside the cooldown after a failure, so chat goes straight to the next provider."""
+    return provider_health.available("openai")
 
-def record_openai_failure() -> None:
-    global _openai_healthy, _openai_last_check
-    logger.warning("OpenAI connection failed. Activating 60s bypass cooldown.")
-    _openai_healthy = False
-    _openai_last_check = time.time()
+def record_openai_failure(reason: str = "unknown failure") -> None:
+    """Record a failure seen outside call_openai_api, such as chat's timeout."""
+    provider_health.failed("openai", reason)
 
 
 # ==============================================================================
@@ -58,6 +48,8 @@ def openai_configured() -> bool:
     or a custom base URL (a local server needs no key).
     """
     return bool(os.getenv("OPENAI_API_KEY") or os.getenv("LLM_BASE_URL"))
+
+provider_health.register("openai", openai_configured)
 
 def get_provider_order() -> List[str]:
     """
@@ -86,6 +78,7 @@ MAX_TOOL_TURNS = 8
 # ==============================================================================
 # OpenAI Chat Execution
 # ==============================================================================
+@provider_health.tracked("openai")
 def call_openai_api(api_key: Optional[str], system_instruction: str, history: List[ChatMessage]) -> Tuple[str, dict]:
     """
     Calls the OpenAI-compatible chat API (OpenAI itself or a local server such as vLLM) with function-calling support.
