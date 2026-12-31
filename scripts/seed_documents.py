@@ -98,7 +98,8 @@ def extract_pdf_chunks(pdf_path: str) -> List[Dict]:
         logger.error(f"Error extracting PDF {pdf_path}: {e}")
     return chunks
 
-def sync_collection(collection_config: dict):
+def sync_collection(collection_config: dict) -> bool:
+    """Sync one collection; False when the sync failed and was rolled back."""
     collection_id = collection_config['id']
     base_url = collection_config['url']
     prefix = collection_config.get('filename_prefix')
@@ -225,21 +226,26 @@ def sync_collection(collection_config: dict):
     except Exception as e:
         logger.error(f"Sync failed for {collection_id}: {e}")
         conn.rollback()
+        return False
     finally:
         cursor.close()
         conn.close()
+    return True
 
 def main():
     config_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'config', 'document_collections.yaml')
     if not os.path.exists(config_path):
         logger.error(f"Config file not found: {config_path}")
-        return
+        return 1
         
     with open(config_path, 'r') as f:
         config = yaml.safe_load(f)
         
-    for collection in config.get('collections', []):
-        sync_collection(collection)
+    failed = [c['id'] for c in config.get('collections', []) if not sync_collection(c)]
+    if failed:
+        logger.error(f"Sync failed for: {', '.join(failed)}")
+        return 1
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

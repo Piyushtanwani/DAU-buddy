@@ -1,24 +1,39 @@
+"""
+Seed Calendar Script
+====================
+Replaces holiday_calendar and academic_calendar from the university website:
+the holiday circular linked from the academic-calendar page footer, and that
+page's semester tables. Both sources are read and validated before either
+table changes, and both tables are replaced in one transaction.
+
+Usage:
+    python scripts/seed_calendar.py                      # both from the website
+    python scripts/seed_calendar.py --holidays FILE.csv  # holidays typed from a scanned circular
+    python scripts/seed_calendar.py --holidays URL|PDF   # a circular the page does not link
+
+Exits 1, with nothing written, when either source cannot be read or validated.
+"""
+import argparse
 import os
 import sys
-import logging
-import requests
-import pdfplumber
-import pandas as pd
-from bs4 import BeautifulSoup
 import re
 from datetime import datetime
 import psycopg2.extras
+from bs4 import BeautifulSoup
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from core import config
 from core.database import db_connection
+import extract_holidays
+from extract_holidays import ACADEMIC_CAL_URL
 
 logger = config.get_logger("scripts.seed_calendar")
 
-HOLIDAY_PDF_URL = "https://www.daiict.ac.in/sites/default/files/other-files/DAU_Holiday-List-2026.pdf"
-ACADEMIC_CAL_URL = "https://www.daiict.ac.in/academic-calendar"
+# "Autumn 2026-27", with any footnote marker after it: "Winter 2026-272".
+SEMESTER_HEADING = re.compile(r"^(?P<term>Autumn|Winter|Summer)\s+(?P<start>\d{4})-(?P<end>\d{2})")
 
-def parse_date(date_str: str, year: int = 2026):
+def parse_date(date_str: str, year: int):
     """Attempts to parse a date string like 'August 15', '15-Aug', '20-07-2026' into a DATE object."""
     date_str = date_str.strip()
     try:
@@ -35,7 +50,7 @@ def parse_date(date_str: str, year: int = 2026):
         pass
     return None
 
-def extract_dates_from_range(date_str: str, year: int = 2026):
+def extract_dates_from_range(date_str: str, year: int):
     """Extract start and end date from strings like '15 - 20 August' or '06-07-2026 to 17-07-2026'"""
     date_str = date_str.replace("to", " to ").strip()
     # Normalize spaces
@@ -59,122 +74,87 @@ def extract_dates_from_range(date_str: str, year: int = 2026):
         return dt1, dt2
     return None, None
 
-def seed_holidays(conn):
-    logger.info("Seeding 2026 DA-IICT Holidays...")
-    
-    holidays = [
-        ("2026-01-01", "Christian New Year Day", "Thursday", "01 January 2026"),
-        ("2026-01-14", "Makar Sankranti", "Wednesday", "14 January 2026"),
-        ("2026-01-26", "Republic Day", "Monday", "26 January 2026"),
-        ("2026-03-04", "Holi/Dhuleti", "Wednesday", "04 March 2026"),
-        ("2026-03-26", "Shree Ram Navmi", "Thursday", "26 March 2026"),
-        ("2026-03-31", "Mahavir Jayanti", "Tuesday", "31 March 2026"),
-        ("2026-04-03", "Good Friday", "Friday", "03 April 2026"),
-        ("2026-04-14", "Dr. Baba Saheb Ambedkar's Birthday", "Tuesday", "14 April 2026"),
-        ("2026-05-01", "Buddha Purnima", "Friday", "01 May 2026"),
-        ("2026-05-27", "Eid-UI-Adha (Bakri-Eid)", "Wednesday", "27 May 2026"),
-        ("2026-06-26", "Muharram", "Friday", "26 June 2026"),
-        ("2026-08-28", "Raksha Bandhan", "Friday", "28 August 2026"),
-        ("2026-09-04", "Janmashtami", "Friday", "04 September 2026"),
-        ("2026-10-02", "Mahatma Gandhi's Birthday", "Friday", "02 October 2026"),
-        ("2026-10-20", "Dusshera (Vijaya Dashmi)", "Tuesday", "20 October 2026"),
-        ("2026-11-10", "Vikram Samvant New Year Day", "Tuesday", "10 November 2026"),
-        ("2026-11-11", "Bhai Bij", "Wednesday", "11 November 2026"),
-        ("2026-11-24", "Guru Nanak's Birthday", "Tuesday", "24 November 2026"),
-        ("2026-12-25", "Christmas", "Friday", "25 December 2026"),
-        # Weekend Holidays
-        ("2026-02-15", "Maha Shivratri", "Sunday", "15 February 2026"),
-        ("2026-03-21", "Ramjan-Eid", "Saturday", "21 March 2026"),
-        ("2026-08-15", "Independence Day & Parsi New Year", "Saturday", "15 August 2026"),
-        ("2026-11-08", "Diwali", "Sunday", "08 November 2026")
-    ]
-    
-    try:
-        insert_query = """
-            INSERT INTO holiday_calendar (
-                holiday_date, holiday_name, day_of_week, raw_date_text
-            ) VALUES %s
-        """
-        with conn.cursor() as cur:
-            cur.execute("TRUNCATE TABLE holiday_calendar;")
-            psycopg2.extras.execute_values(cur, insert_query, holidays, page_size=100)
-        logger.info(f"Inserted {len(holidays)} holiday records.")
-    except Exception as e:
-        logger.error(f"Error seeding holidays: {e}")
+def semester_of(heading: str):
+    """("Winter 2026-27", 2027) for a semester heading, else None. Autumn falls in
+    the academic year's first calendar year; Winter and Summer in its second."""
+    match = SEMESTER_HEADING.match(heading.strip())
+    if not match:
+        return None
+    start = int(match["start"])
+    label = f"{match['term']} {match['start']}-{match['end']}"
+    return label, start if match["term"] == "Autumn" else start + 1
 
-def seed_academic_calendar(conn):
-    logger.info("Downloading Academic Calendar HTML...")
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-    }
-    try:
-        response = requests.get(ACADEMIC_CAL_URL, headers=headers, verify=False)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.text, "html.parser")
-        
-        # Often academic calendar tables are present
-        tables = soup.find_all("table")
-        records = []
-        
-        semester_type = "Current Semester" # Fallback
-        
-        for table in tables:
-            # Check if there is a caption or previous heading
-            prev_h = table.find_previous(['h2', 'h3', 'h4'])
-            if prev_h:
-                semester_type = prev_h.get_text(strip=True)
-                
-            rows = table.find_all("tr")
-            for row in rows:
-                cols = row.find_all(["td", "th"])
-                cols = [c.get_text(strip=True) for c in cols]
-                if len(cols) >= 3:
-                    if "Sr." in cols[0] or "Year" in cols[0] or "Event" in cols[1]:
-                        continue
-                        
-                    event_str = cols[1]
-                    date_str = cols[2]
-                    
-                    start_date, end_date = extract_dates_from_range(date_str, 2026)
-                    
-                    records.append((
-                        event_str,
-                        start_date,
-                        end_date,
-                        date_str,
-                        semester_type,
-                        "", # description
-                        ACADEMIC_CAL_URL
-                    ))
-                    
-        if records:
-            insert_query = """
-                INSERT INTO academic_calendar (
-                    event_name, start_date, end_date, raw_date_text, semester_type, description, source_url
-                ) VALUES %s
-            """
-            with conn.cursor() as cur:
-                cur.execute("TRUNCATE TABLE academic_calendar;")
-                psycopg2.extras.execute_values(cur, insert_query, records, page_size=100)
-            logger.info(f"Inserted {len(records)} academic calendar records.")
-        else:
-            logger.warning("No academic calendar records found.")
-            
-    except Exception as e:
-        logger.error(f"Error seeding academic calendar: {e}")
 
-def main():
+def parse_academic_calendar(page_html: str) -> list:
+    """academic_calendar rows from the page's semester tables. A table without a
+    semester heading above it (the downloads list) is not a semester."""
+    soup = BeautifulSoup(page_html, "html.parser")
+    records = []
+    for table in soup.find_all("table"):
+        heading = table.find_previous(["h2", "h3", "h4"])
+        semester = semester_of(heading.get_text(strip=True)) if heading else None
+        if not semester:
+            logger.info(f"Skipping a table under {heading.get_text(strip=True)[:40]!r}: not a semester" if heading
+                        else "Skipping a table with no heading")
+            continue
+        label, year = semester
+        for row in table.find_all("tr"):
+            cols = [c.get_text(strip=True) for c in row.find_all(["td", "th"])]
+            if len(cols) < 3 or "Sr." in cols[0] or "Year" in cols[0] or "Event" in cols[1]:
+                continue
+            event_str, date_str = cols[1], cols[2]
+            start_date, end_date = extract_dates_from_range(date_str, year)
+            records.append((event_str, start_date, end_date, date_str, label, "", ACADEMIC_CAL_URL))
+    if not records:
+        raise ValueError(f"no academic calendar rows in {ACADEMIC_CAL_URL}")
+    return records
+
+
+def write(conn, holidays: list, academic: list) -> None:
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE TABLE holiday_calendar;")
+        psycopg2.extras.execute_values(
+            cur, "INSERT INTO holiday_calendar (holiday_date, holiday_name, day_of_week, raw_date_text) VALUES %s",
+            holidays, page_size=100)
+        cur.execute("TRUNCATE TABLE academic_calendar;")
+        psycopg2.extras.execute_values(
+            cur, "INSERT INTO academic_calendar (event_name, start_date, end_date, raw_date_text, semester_type, "
+                 "description, source_url) VALUES %s",
+            academic, page_size=100)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Replace holiday_calendar and academic_calendar from the website.")
+    parser.add_argument("--holidays", help="a CSV, or a circular PDF URL or path; default: the circular linked from the page")
+    args = parser.parse_args(argv)
+    try:
+        logger.info(f"Downloading {ACADEMIC_CAL_URL} ...")
+        page_html = extract_holidays.fetch(ACADEMIC_CAL_URL).decode("utf-8", "replace")
+        source = args.holidays or extract_holidays.find_circular_url(page_html)
+        logger.info(f"Reading holidays from {source} ...")
+        _, rows = extract_holidays.load(source)
+        holidays = extract_holidays.as_records(rows)
+        academic = parse_academic_calendar(page_html)
+    except extract_holidays.NoRows as e:
+        logger.error(f"{e}. A scanned circular has no text layer: type its rows into a CSV "
+                     "(holiday_date,holiday_name) and pass --holidays FILE.csv")
+        return 1
+    except extract_holidays.InvalidRows as e:
+        logger.error("Holiday rows failed validation:\n  - " + "\n  - ".join(e.errors))
+        return 1
+    except Exception as e:
+        logger.error(f"Failed to read calendar sources: {type(e).__name__}: {e}")
+        return 1
+
     try:
         with db_connection() as conn:
-            seed_holidays(conn)
-            seed_academic_calendar(conn)
-            conn.commit()
-            
-        logger.info("Successfully seeded all calendar data.")
+            write(conn, holidays, academic)
     except Exception as e:
-        logger.error(f"Failed to seed calendar data: {e}")
+        logger.error(f"Failed to write calendar data: {e}")
+        return 1
+    logger.info(f"Inserted {len(holidays)} holidays and {len(academic)} academic calendar records.")
+    return 0
+
 
 if __name__ == "__main__":
-    import urllib3
-    urllib3.disable_warnings()
-    main()
+    sys.exit(main())

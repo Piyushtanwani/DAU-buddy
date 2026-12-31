@@ -9,8 +9,8 @@ def seed_scholars():
     scholars = scrape_scholars()
     
     if not scholars:
-        print("No scholars found to seed.")
-        return
+        print("No scholars scraped; doctoral_scholars left unchanged.", file=sys.stderr)
+        sys.exit(1)
 
     print("Inserting into database...")
     with db_connection() as conn:
