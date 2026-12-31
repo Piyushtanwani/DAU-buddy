@@ -177,6 +177,11 @@
         activeJob = job_id;
     });
 
+    const retryBackup = () => act(async () => {
+        const { job_id } = await api(`/refreshes/${refresh.id}/backup`, { method: "POST" });
+        activeJob = job_id;
+    });
+
     const closeRefresh = () => {
         if (!window.confirm(`Close ${refresh.name}? Maintainers are emailed the before/after counts.`)) return;
         act(() => api(`/refreshes/${refresh.id}/close`, { method: "POST" }));
@@ -286,6 +291,10 @@
         return h("div", { class: "ing-step" },
             h("h4", {}, "Step 0 — Backup and baseline"),
             job ? [jobLine(job), logBox(job)] : h("div", { class: "ing-muted" }, "No backup job."),
+            !refresh.backed_up && job && job.status === "failed" && [
+                h("div", { class: "ing-warning" }, "The backup failed, so no step can run until it succeeds."),
+                h("div", { class: "ing-actions" }, h("button", { class: "ing-btn ing-primary",
+                    disabled: Boolean(activeJob), onclick: retryBackup }, "Retry backup"))],
             refresh.backed_up && h("div", { class: "ing-muted" },
                 "Baseline: ", Object.entries(refresh.baseline || {}).map(([t, n]) => `${t} ${n}`).join(" · ")));
     }

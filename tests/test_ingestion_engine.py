@@ -408,6 +408,7 @@ class TestStateConsistency:
         monkeypatch.setattr(jobs, "LAUNCHER", worker.run_job)
         retry = jobs.get_job(jobs.retry_backup(opened["refresh_id"], ACTOR))
         assert retry["status"] == "succeeded"
+        assert jobs.get_refresh(opened["refresh_id"])["backup_job_id"] == retry["id"]
         with pytest.raises(jobs.Refused, match="already has its backup"):
             jobs.retry_backup(opened["refresh_id"], ACTOR)
         assert jobs.get_job(jobs.queue_preview("test_items", ACTOR, opened["refresh_id"]))["status"] == "succeeded"
