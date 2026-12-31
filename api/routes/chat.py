@@ -479,10 +479,9 @@ async def chat_endpoint(request: Request, body: ChatRequest, auth: tuple[str, st
                         return ChatResponse(response=response_text)
                     except asyncio.TimeoutError:
                         logger.error(f"Gemini RAG exceeded {LLM_TIMEOUT_S}s — abandoning.")
-                        record_gemini_failure()
+                        record_gemini_failure(f"timed out after {LLM_TIMEOUT_S}s")
                     except Exception:
-                        logger.exception("Gemini RAG failed.")
-                        record_gemini_failure()
+                        logger.exception("Gemini RAG failed.")   # call_gemini_api recorded the failure
                 elif provider == "openai":
                     if not (openai_configured() and is_openai_available()):
                         continue
@@ -494,10 +493,9 @@ async def chat_endpoint(request: Request, body: ChatRequest, auth: tuple[str, st
                         return ChatResponse(response=response_text)
                     except asyncio.TimeoutError:
                         logger.error(f"OpenAI RAG exceeded {LLM_TIMEOUT_S}s — abandoning.")
-                        record_openai_failure()
+                        record_openai_failure(f"timed out after {LLM_TIMEOUT_S}s")
                     except Exception:
-                        logger.exception("OpenAI RAG failed.")
-                        record_openai_failure()
+                        logger.exception("OpenAI RAG failed.")   # call_openai_api recorded the failure
             
             # If both fail or are skipped, fall through to NLP fallback
             logger.warning("RAG engines unavailable or failed — falling back to local NLP engine/library.")

@@ -67,6 +67,9 @@ def create_app() -> FastAPI:
         openapi_url=None
     )
     
+    from api.services import llm_health
+    llm_health.install()
+
     @app.on_event("startup")
     def startup_event():
         from core.database import init_pool

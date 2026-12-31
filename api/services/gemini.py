@@ -12,39 +12,25 @@ from api.services import calendar_service, timetable_service
 from api.services.scholar_service import search_scholars as _search_scholars_db, get_scholar_by_id
 from api.services.document_service import DocumentService
 from api.services import query_normalizer
+from api.services import provider_health
 from api.services import tool_bridge
 
 logger = config.get_logger("api.services.gemini")
 
 # ==============================================================================
-# Gemini API Availability Circuit Breaker
+# Gemini API availability: cooldown after a failure (api/services/provider_health.py)
 # ==============================================================================
-_gemini_healthy: bool = True
-_gemini_last_check: float = 0.0
-_GEMINI_COOLDOWN: float = 60.0   # seconds before retrying after a failure
+provider_health.register("gemini", lambda: bool(config.get_gemini_api_key()))
 
 
 def is_gemini_available() -> bool:
-    """
-    Returns True if Gemini is currently considered reachable.
-    During a cooldown window following a failure, returns False to prevent
-    slow API retry loops and route traffic to the fast local NLP engine.
-    """
-    global _gemini_healthy, _gemini_last_check
-    if not _gemini_healthy:
-        if time.time() - _gemini_last_check < _GEMINI_COOLDOWN:
-            return False
-        # Cooldown expired — allow one retry
-        _gemini_healthy = True
-    return True
+    """False inside the cooldown after a failure, so chat goes straight to the next provider."""
+    return provider_health.available("gemini")
 
 
-def record_gemini_failure() -> None:
-    """Mark Gemini as failed and start the cooldown timer."""
-    global _gemini_healthy, _gemini_last_check
-    logger.warning("Gemini connection failed. Activating 60s bypass cooldown.")
-    _gemini_healthy = False
-    _gemini_last_check = time.time()
+def record_gemini_failure(reason: str = "unknown failure") -> None:
+    """Record a failure seen outside call_gemini_api, such as chat's timeout."""
+    provider_health.failed("gemini", reason)
 
 
 # ==============================================================================
@@ -527,6 +513,7 @@ def resolve_json_schema(schema: dict, root_defs: dict = None) -> dict:
             
     return schema
 
+@provider_health.tracked("gemini")
 def call_gemini_api(
     api_key: str,
     system_instruction: str,
