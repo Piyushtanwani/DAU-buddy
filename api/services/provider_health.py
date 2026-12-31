@@ -16,7 +16,7 @@ Listeners hear two events:
 import functools
 import threading
 import time
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 
 from core import config
 
@@ -51,17 +51,23 @@ def _reasons() -> Dict[str, str]:
     return {name: (s["reason"] if s["configured"]() else "not configured") for name, s in _providers.items()}
 
 
-def failed(name: str, reason: str) -> None:
+def failed(name: str, reason: str, started_at: Optional[float] = None) -> None:
+    """Record a failure. For a call begun at `started_at`: a call that outlived
+    a failure recorded for it, such as a timeout, says nothing about health now."""
     global _outage
-    logger.warning(f"{name} failed ({reason}). Activating {COOLDOWN_S:.0f}s bypass cooldown.")
     with _lock:
-        _providers[name].update(ok=False, failed_at=time.time(), reason=reason)
-        configured = [s for s in _providers.values() if s["configured"]()]
-        if not configured or any(s["ok"] for s in configured):
+        state = _providers[name]
+        if started_at is not None and state["failed_at"] > started_at:
             return
-        _outage = True
-        reasons = _reasons()
-    _notify("down", reasons)
+        state.update(ok=False, failed_at=time.time(), reason=reason)
+        configured = [s for s in _providers.values() if s["configured"]()]
+        outage = bool(configured) and not any(s["ok"] for s in configured)
+        if outage:
+            _outage = True
+            reasons = _reasons()
+    logger.warning(f"{name} failed ({reason}). Activating {COOLDOWN_S:.0f}s bypass cooldown.")
+    if outage:
+        _notify("down", reasons)
 
 
 def succeeded(name: str, started_at: float) -> None:
@@ -87,7 +93,7 @@ def tracked(name: str):
             try:
                 result = fn(*args, **kwargs)
             except Exception as e:
-                failed(name, f"{type(e).__name__}: {str(e)[:300]}")
+                failed(name, f"{type(e).__name__}: {str(e)[:300]}", started_at)
                 raise
             succeeded(name, started_at)
             return result

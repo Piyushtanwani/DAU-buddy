@@ -31,7 +31,7 @@ def _send(subject: str, lines: list[str]) -> None:
 
 
 def _stamp(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%d %b %Y %H:%M:%S")
+    return datetime.fromtimestamp(ts, config.CAMPUS_TZ).strftime("%d %b %Y %H:%M:%S")
 
 
 def on_provider_event(event: str, detail) -> None:

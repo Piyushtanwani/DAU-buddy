@@ -77,6 +77,21 @@ class TestProviderHealth:
         assert [s for s, _ in sent] == ["Chat LLMs unavailable: answering from the keyword fallback"]
         assert not openai_service.is_openai_available()
 
+    def test_a_call_that_outlived_its_timeout_is_not_a_failure(self, sent, monkeypatch):
+        monkeypatch.delenv("GEMINI_API_KEY")   # openai is the only configured provider
+        clock = [1000.0]
+        monkeypatch.setattr(provider_health.time, "time", lambda: clock[0])
+        hung_call_started = clock[0]
+        clock[0] += 45
+        _fail("openai", "timed out after 45s")                       # chat abandons the hung call
+        clock[0] += 75
+        provider_health.succeeded("openai", started_at=clock[0] - 2)  # a new call answers
+        clock[0] += 120
+        provider_health.failed("openai", "ReadTimeout", hung_call_started)   # the hung call raises late
+        assert [s for s, _ in sent] == ["Chat LLMs unavailable: answering from the keyword fallback",
+                                        "Chat LLMs recovered"]
+        assert openai_service.is_openai_available()
+
     def test_an_open_outage_reminds_after_the_interval(self, sent, monkeypatch):
         clock = [1000.0]
         monkeypatch.setattr(llm_health.time, "time", lambda: clock[0])
@@ -89,6 +104,9 @@ class TestProviderHealth:
         assert [s for s, _ in sent] == ["Chat LLMs unavailable: answering from the keyword fallback",
                                         "Chat LLMs still unavailable"]
         assert "Failed calls so far: 3." in sent[1][1]
+
+    def test_alert_times_are_campus_time(self):
+        assert llm_health._stamp(0) == "01 Jan 1970 05:30:00"
 
     def test_both_provider_calls_are_tracked(self):
         assert gemini.call_gemini_api.__wrapped__ and openai_service.call_openai_api.__wrapped__
